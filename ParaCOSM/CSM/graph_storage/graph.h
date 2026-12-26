@@ -88,6 +88,14 @@ public:
     void AddEdge(uint v1, uint v2, uint label);
     void RemoveEdge(uint v1, uint v2);
 
+    // Each caller owns one adjacency row. Finish the batch after all rows join.
+    void InsertRow(uint v, const std::vector<uint>& head, const std::vector<uint>& next,
+                   uint* timestamps, std::vector<uint8_t>& inserted);
+    void FinishInsertions(size_t added, uint label_count) {
+        edge_count_ += added;
+        elabel_count_ = std::max(elabel_count_, label_count);
+    }
+
     uint GetVertexLabel(uint u) const;
     const std::vector<uint>& GetNeighbors(uint v) const;
     const std::vector<uint>& GetNeighborLabels(uint v) const;
@@ -95,6 +103,7 @@ public:
     std::tuple<uint, uint, uint> GetEdgeLabel(uint v1, uint v2) const;
 
     void LoadFromFile(const std::string &path);
+    bool TryLoadStaticGraph(const std::string& path, size_t threads);
     void LoadUpdateStream(const std::string &path);
     void PrintMetaData() const;
 };

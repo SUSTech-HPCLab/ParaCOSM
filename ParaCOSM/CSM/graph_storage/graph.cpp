@@ -1,4 +1,6 @@
 #include <algorithm>
+#include <charconv>
+#include <memory>
 #include <fstream>
 #include <iostream>
 #include <queue>
@@ -288,4 +290,107 @@ void Graph::PrintMetaData() const
 {
     std::cout << "# vertices = " << NumVertices() <<
         "\n# edges = " << NumEdges() << std::endl;
+}
+
+// head/next link directed incidences in input order. Only the first endpoint
+// writes inserted[i]. A duplicate leaves the old label and timestamp intact.
+void Graph::InsertRow(uint v, const std::vector<uint>& head, const std::vector<uint>& next,
+                      uint* timestamps, std::vector<uint8_t>& inserted) {
+    auto& ids = neighbors_[v];
+    auto& labels = elabels_[v];
+    std::fill_n(timestamps, ids.size(), 0u);
+    for (uint p = head[v]; p != UINT_MAX; p = next[p]) {
+        const uint i = p / 2;
+        const auto& e = updates_vec_[i];
+        const uint other = p % 2 ? e.id1 : e.id2;
+        const auto it = std::lower_bound(ids.begin(), ids.end(), other);
+        if (it != ids.end() && *it == other) continue;
+        const auto pos = it - ids.begin();
+        ids.insert(it, other);
+        labels.insert(labels.begin() + pos, e.label);
+        std::move_backward(timestamps + pos, timestamps + ids.size() - 1, timestamps + ids.size());
+        timestamps[pos] = i + 1;
+        if (p % 2 == 0) inserted[i] = 1;
+    }
+}
+
+// Bulk path for a fresh graph with dense vertex IDs followed by edge records.
+// Leave the graph untouched on an unsupported file and use the normal loader.
+bool Graph::TryLoadStaticGraph(const std::string& path, size_t threads) {
+    if (NumVertices() || !threads) return false;
+    std::ifstream file(path, std::ios::binary | std::ios::ate);
+    const auto bytes = file.tellg();
+    // Bound staging memory for very large files.
+    if (bytes <= 0 || bytes > 512 * 1024 * 1024) return false;
+    std::unique_ptr<char[]> text(new char[size_t(bytes)]);
+    file.seekg(0);
+    if (!file.read(text.get(), bytes)) return false;
+    const char *p = text.get(), *end = p + bytes;
+    auto spaces = [&] { while (p != end && *p <= ' ') ++p; };
+    auto number = [&](uint& value) {
+        spaces();
+        auto r = std::from_chars(p, end, value);
+        p = r.ptr;
+        return r.ec == std::errc{} && value != UINT_MAX;
+    };
+    struct InputEdge { uint a, b, label; };
+    std::vector<uint> vertices;
+    std::vector<InputEdge> edges;
+    edges.reserve(size_t(bytes)/18);
+    uint vertex_labels = 0, edge_labels = 0;
+    for (spaces(); p != end; spaces()) {
+        const char type = *p++;
+        uint a, b, label;
+        if (!number(a) || !number(b)) return false;
+        if (type == 'v' && a == vertices.size() && edges.empty()) {
+            vertices.push_back(b);
+            vertex_labels = std::max(vertex_labels, b+1);
+        } else if (type == 'e' && a < vertices.size() && b < vertices.size() &&
+                   a != b && number(label)) {
+            edges.push_back({a,b,label});
+            edge_labels = std::max(edge_labels, label+1);
+        } else return false;
+    }
+    text.reset();
+    // Counting sort by source, then sort each adjacency list independently.
+    const size_t n = vertices.size();
+    std::vector<uint> offsets(n+1);
+    for (auto e : edges) {
+        ++offsets[e.a+1];
+        ++offsets[e.b+1];
+    }
+    for (size_t i = 0; i < n; ++i) offsets[i+1] += offsets[i];
+    auto cursor = offsets;
+    struct Entry { uint id, label; };
+    std::unique_ptr<Entry[]> rows(new Entry[2*edges.size()]);
+    for (auto e : edges) {
+        rows[cursor[e.a]++] = {e.b, e.label};
+        rows[cursor[e.b]++] = {e.a, e.label};
+    }
+    std::vector<std::vector<uint>> ids(n), labels(n);
+    bool duplicate = false;
+    #pragma omp parallel for num_threads(threads) schedule(static) reduction(||:duplicate)
+    for (size_t i = 0; i < n; ++i) {
+        Entry* first = rows.get()+offsets[i];
+        Entry* last = rows.get()+offsets[i+1];
+        std::sort(first, last, [](auto a, auto b) { return a.id < b.id; });
+        // Leave room for streaming insertions without consulting the update stream.
+        const size_t degree = last - first;
+        const size_t capacity = degree ? degree + 2 + degree/4 : 0;
+        ids[i].reserve(capacity);
+        labels[i].reserve(capacity);
+        for (auto it = first; it != last; ++it) {
+            if (it != first && it[-1].id == it->id) duplicate = true;
+            ids[i].push_back(it->id);
+            labels[i].push_back(it->label);
+        }
+    }
+    if (duplicate) return false;
+    vlabels_.swap(vertices);
+    neighbors_.swap(ids);
+    elabels_.swap(labels);
+    vlabel_count_ = vertex_labels;
+    elabel_count_ = edge_labels;
+    edge_count_ = edges.size();
+    return true;
 }

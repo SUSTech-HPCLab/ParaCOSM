@@ -5,8 +5,10 @@ cmake_minimum_required(VERSION 3.16)
 # -----------------------------
 set(ONEAPI_ROOT $ENV{HOME}/intel/oneapi)
 set(INTEL_COMPILER_ROOT ${ONEAPI_ROOT}/compiler/2025.3)
-set(CMAKE_CXX_COMPILER ${INTEL_COMPILER_ROOT}/bin/icpx)
-set(CMAKE_LINKER ${INTEL_COMPILER_ROOT}/bin/icpx)
+if(NOT DEFINED CMAKE_CXX_COMPILER AND NOT DEFINED ENV{CXX}
+   AND EXISTS "${INTEL_COMPILER_ROOT}/bin/icpx")
+    set(CMAKE_CXX_COMPILER ${INTEL_COMPILER_ROOT}/bin/icpx)
+endif()
 
 # -----------------------------
 # 2. Project declaration
@@ -25,7 +27,6 @@ add_compile_options(
     -O3
     -Wall
     -Wno-unused-command-line-argument
-    -qopenmp
 )
 
 # -----------------------------
@@ -88,6 +89,7 @@ set(SRC_FILES
     ${PARALLEL_SYMBI}/parrallel_symbi.cpp
     ${PARALLEL_TURBOFLUX}/parallel_turboflux.cpp
     ${PARALLEL_GRAPHFLOW}/parallel_graphflow.cpp
+    ${PARALLEL_GRAPHFLOW}/taskflow_updates.cpp
     # ${PARALLEL_NEWSP}/parallel_newsp.cpp
 
     ${GRAPH}/graph.cpp
@@ -112,7 +114,7 @@ add_executable(csm ${SRC_FILES})
 target_link_libraries(csm PRIVATE 
     tbb
     pthread
-    iomp5   # Intel OpenMP runtime
+    OpenMP::OpenMP_CXX
 )
 
 # Set rpath so runtime can find Intel OpenMP libraries
@@ -128,7 +130,7 @@ add_executable(parallel_calig
 
 target_link_libraries(parallel_calig PRIVATE 
     pthread
-    iomp5
+    OpenMP::OpenMP_CXX
 )
 
 target_link_options(parallel_calig PRIVATE "-Wl,-rpath,${INTEL_OPENMP_LIB_DIR}")
@@ -140,7 +142,7 @@ add_executable(calig
 
 target_link_libraries(calig PRIVATE 
     pthread
-    iomp5
+    OpenMP::OpenMP_CXX
 )
 
 target_link_options(calig PRIVATE "-Wl,-rpath,${INTEL_OPENMP_LIB_DIR}")
@@ -172,7 +174,7 @@ target_include_directories(parallel_newsp PRIVATE
 
 target_link_libraries(parallel_newsp PRIVATE
     pthread
-    iomp5
+    OpenMP::OpenMP_CXX
 )
 
 target_link_options(parallel_newsp PRIVATE "-Wl,-rpath,${INTEL_OPENMP_LIB_DIR}")

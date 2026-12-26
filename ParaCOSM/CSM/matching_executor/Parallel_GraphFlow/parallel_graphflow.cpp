@@ -70,13 +70,6 @@ Parallel_Graphflow::Parallel_Graphflow(Graph& query_graph, Graph& data_graph,
     local_vec_m = std::vector<std::vector<uint>>(BIG_THREAD, std::vector<uint>(query_.NumVertices())); 
     local_vec_visited_local = std::vector<std::vector<bool>>(BIG_THREAD, std::vector<bool>(data_.NumVertices(), false));
 
-    persistent_executor_ = std::make_unique<tf::Executor>(NUMTHREAD > 0 ? NUMTHREAD : 1);
-
-    // Create persistent worker threads (NUMTHREAD-1 workers + main thread = NUMTHREAD total)
-    size_t n_workers = (NUMTHREAD > 1) ? NUMTHREAD - 1 : 0;
-    for (size_t i = 0; i < n_workers; i++) {
-        pool_workers_.emplace_back(&Parallel_Graphflow::pool_worker_loop_, this, i);
-    }
 }
 
 void Parallel_Graphflow::Preprocessing()
@@ -491,60 +484,6 @@ void Parallel_Graphflow::FindMatches_taskflow_local(
         if (reach_time_limit) return;
     }
 }
-
-// ---- Persistent Thread Pool Implementation ----
-
-void Parallel_Graphflow::pool_worker_loop_(size_t tid)
-{
-    uint64_t last_epoch = pool_epoch_.load(std::memory_order_relaxed);
-
-    while (!pool_shutdown_.load(std::memory_order_relaxed))
-    {
-        // Spin-wait for new work (hybrid: brief spin then yield)
-        uint64_t cur = pool_epoch_.load(std::memory_order_acquire);
-        if (cur == last_epoch) {
-            std::this_thread::yield();
-            continue;
-        }
-        last_epoch = cur;
-
-        // Claim and process items via atomic fetch-add
-        while (true) {
-            size_t idx = pool_next_item_.fetch_add(1, std::memory_order_relaxed);
-            if (idx >= pool_total_items_) break;
-            pool_work_fn_(idx, tid);
-            pool_items_done_.fetch_add(1, std::memory_order_release);
-        }
-    }
-}
-
-void Parallel_Graphflow::pool_dispatch_(size_t count, std::function<void(size_t, size_t)> fn)
-{
-    if (count == 0) return;
-
-    pool_total_items_ = count;
-    pool_next_item_.store(0, std::memory_order_relaxed);
-    pool_items_done_.store(0, std::memory_order_relaxed);
-    pool_work_fn_ = std::move(fn);
-
-    // Wake workers by incrementing epoch
-    pool_epoch_.fetch_add(1, std::memory_order_release);
-
-    // Main thread participates (tid = NUMTHREAD-1, last slot)
-    const size_t main_tid = NUMTHREAD - 1;
-    while (true) {
-        size_t idx = pool_next_item_.fetch_add(1, std::memory_order_relaxed);
-        if (idx >= pool_total_items_) break;
-        pool_work_fn_(idx, main_tid);
-        pool_items_done_.fetch_add(1, std::memory_order_release);
-    }
-
-    // Wait for all items to complete
-    while (pool_items_done_.load(std::memory_order_acquire) < pool_total_items_) {
-        std::this_thread::yield();
-    }
-}
-
 
 /**
  * @brief Best-performing parallel matching: PFM2 + schedule(dynamic,1).
@@ -1432,7 +1371,7 @@ void Parallel_Graphflow::Parallel_FindMatches2(uint order_index, uint depth, std
  * 
  * Thread safety is maintained by using thread-local visited arrays and mappings.
  */
-inline bool Parallel_Graphflow::ProcessNeighbor(
+bool Parallel_Graphflow::ProcessNeighbor(
     // uint v,                       
     uint u,                      
     uint u_min,                 
@@ -2188,7 +2127,7 @@ void Parallel_Graphflow::Process_vertex_queue(uint order_index, uint depth, std:
  * This approach enables dynamic load balancing by allowing threads to steal work
  * from the shared queue when they become idle.
  */
-inline bool Parallel_Graphflow::ProcessNeighbor_queue(
+bool Parallel_Graphflow::ProcessNeighbor_queue(
     // uint v,                       
     uint u,                     
     uint u_min,                    

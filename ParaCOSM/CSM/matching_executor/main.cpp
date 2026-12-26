@@ -120,7 +120,11 @@ inline void RunUpdates_InterExecutor(Graph& data_graph, matching* mm, size_t& nu
 
     InterExecutor executor(data_graph, mm);
 
-    if (update_mode == "batch") {
+    if (update_mode == "taskflow") {
+        executor.BatchUpdates_Taskflow(
+            num_v_updates, num_e_updates, unsafe_updates, count,
+            positive_num_results_last, negative_num_results_last, reach_time_limit);
+    } else if (update_mode == "batch") {
         executor.BatchUpdates(
             num_v_updates, num_e_updates, unsafe_updates, count,
             positive_num_results_last, negative_num_results_last, reach_time_limit);
@@ -191,7 +195,7 @@ int main(int argc, char *argv[])
     app.add_option("--orders", orders, "pre-defined matching orders");
     app.add_option("-t,--thread-num", thread_num, "Number of thread that program will use.");
     app.add_option("--auto-tuning", auto_tuning, "Framework will tune the thread number with query vertex");
-    app.add_option("-m,--update-mode", update_mode, "Update strategy: batch | batch2 | batch3 | batch4 | openmp | queue | single | persistent");
+    app.add_option("-m,--update-mode", update_mode, "Update strategy: batch | batch2 | batch3 | batch4 | openmp | queue | single | persistent | taskflow");
 
     
     CLI11_PARSE(app, argc, argv);
@@ -207,7 +211,9 @@ int main(int argc, char *argv[])
     query_graph.PrintMetaData();
 
     Graph data_graph {};
-    data_graph.LoadFromFile(initial_path);
+    if (update_mode != "taskflow" || algorithm != "parallel_graphflow" ||
+        !data_graph.TryLoadStaticGraph(initial_path, thread_num))
+        data_graph.LoadFromFile(initial_path);
     data_graph.PrintMetaData();
     Print_Time("Load Graphs: ", start);
 

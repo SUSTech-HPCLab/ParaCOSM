@@ -174,13 +174,7 @@ public:
         std::atomic_bool& reach_time_limit
     );
 
-    /**
-     * @brief Taskflow-based parallel batch processing
-     * 
-     * Uses Taskflow library to parallelize the classification and processing
-     * of graph updates. Similar to BatchUpdates2 but uses Taskflow's task
-     * graph for better parallel scheduling.
-     */
+    // Parallel, time-ordered GraphFlow insertion search. Other cases run in order.
     void BatchUpdates_Taskflow(
         size_t& num_v_updates,
         size_t& num_e_updates,
