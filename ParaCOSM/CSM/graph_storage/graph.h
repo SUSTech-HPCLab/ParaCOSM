@@ -83,6 +83,16 @@ public:
     uint NumELabels() const { return elabel_count_; }
     uint GetDiameter() const;
 
+private:
+    friend class InterExecutor;
+    // Reserve space for a batch without making any edge visible.
+    void ReserveNeighbors(uint v, size_t count) {
+        const size_t need = neighbors_[v].size() + count;
+        neighbors_[v].reserve(need);
+        elabels_[v].reserve(need);
+    }
+
+public:
     void AddVertex(uint id, uint label);
     void RemoveVertex(uint id);
     void AddEdge(uint v1, uint v2, uint label);

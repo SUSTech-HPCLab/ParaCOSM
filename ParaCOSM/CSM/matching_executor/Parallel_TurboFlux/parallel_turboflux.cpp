@@ -1360,7 +1360,7 @@ inline void Parallel_TurboFlux::Parallel_FindMatches(uint order_index, uint dept
  * This thread-safe version uses thread-local data structures to maintain correctness
  * during parallel execution.
  */
-inline bool Parallel_TurboFlux::ProcessVertex(uint u, uint u_min, size_t v_idx, 
+bool Parallel_TurboFlux::ProcessVertex(uint u, uint u_min, size_t v_idx,
     std::vector<uint>& m, 
     size_t &num_results, 
      uint depth, size_t order_index, size_t thread_id) {
@@ -1520,7 +1520,7 @@ void Parallel_TurboFlux::FindMatches_local(uint order_index, uint depth, std::ve
  * This function enables work-stealing parallelism by scheduling tasks that can be executed
  * by any available thread, improving load balancing in the parallel matching process.
  */
-inline bool Parallel_TurboFlux::ProcessVertex_queue(uint u, uint u_min, size_t v_idx, 
+bool Parallel_TurboFlux::ProcessVertex_queue(uint u, uint u_min, size_t v_idx,
     std::vector<uint>& m, 
     size_t &num_results, 
      uint depth, size_t order_index, size_t thread_id) {

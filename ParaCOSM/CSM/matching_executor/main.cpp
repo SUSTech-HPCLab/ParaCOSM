@@ -120,7 +120,12 @@ inline void RunUpdates_InterExecutor(Graph& data_graph, matching* mm, size_t& nu
 
     InterExecutor executor(data_graph, mm);
 
-    if (update_mode == "batch") {
+    if (update_mode == "safe_parallel" || update_mode == "safe_tf" || update_mode == "safe_omp" ||
+        update_mode == "safe_tf_outer" || update_mode == "safe_omp_outer" ||
+        update_mode == "safe_tf_rescan" || update_mode == "safe_omp_rescan") {
+        executor.SafeUpdates(num_e_updates, unsafe_updates, positive_num_results_last,
+                             negative_num_results_last, reach_time_limit, num_threads, update_mode);
+    } else if (update_mode == "batch") {
         executor.BatchUpdates(
             num_v_updates, num_e_updates, unsafe_updates, count,
             positive_num_results_last, negative_num_results_last, reach_time_limit);
@@ -191,7 +196,7 @@ int main(int argc, char *argv[])
     app.add_option("--orders", orders, "pre-defined matching orders");
     app.add_option("-t,--thread-num", thread_num, "Number of thread that program will use.");
     app.add_option("--auto-tuning", auto_tuning, "Framework will tune the thread number with query vertex");
-    app.add_option("-m,--update-mode", update_mode, "Update strategy: batch | batch2 | batch3 | batch4 | openmp | queue | single | persistent");
+    app.add_option("-m,--update-mode", update_mode, "Update strategy: batch | batch2 | batch3 | batch4 | openmp | queue | single | persistent | safe_parallel | safe_tf | safe_omp | safe_{tf,omp}_{outer,rescan}");
 
     
     CLI11_PARSE(app, argc, argv);
@@ -312,10 +317,16 @@ int main(int argc, char *argv[])
 
         // Select update strategy (mode variable removed as it's not used)
 
-        RunUpdates_InterExecutor(
-            data_graph, mm, num_v_updates, num_e_updates, unsafe_updates, count,
-            positive_num_results_last, negative_num_results_last, reach_time_limit, update_mode,
-            thread_num);
+        try {
+            RunUpdates_InterExecutor(
+                data_graph, mm, num_v_updates, num_e_updates, unsafe_updates, count,
+                positive_num_results_last, negative_num_results_last, reach_time_limit,
+                update_mode, thread_num);
+        } catch (const std::exception& ex) {
+            std::cerr << "Update error: " << ex.what() << '\n';
+            delete mm;
+            return 2;
+        }
 
         // while (!data_graph.updates_.empty() && !reach_time_limit) {
             // ProcessBatchUpdates(data_graph, mm, num_v_updates, num_e_updates, unsafe_updates, count, 

@@ -31,6 +31,8 @@ public:
      * @param matching_instance Pointer to the matching instance
      */
     InterExecutor(Graph& data_graph, matching* matching_instance);
+    void SafeUpdates(size_t& edges, size_t& changed, size_t& positive, size_t& negative,
+                     std::atomic_bool& stop, size_t threads, const std::string& mode);
     
     /**
      * @brief Destructor
