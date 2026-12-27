@@ -254,6 +254,9 @@ struct Step {
     size_t factor_at = 0;
     bool paired = false;
     uint32_t need = 0;
+    bool simple = false;
+    bool finish = false;
+    uint8_t keyA = 0, keyB = 0;
 };
 using Plan = std::vector<Step>;
 using Path = std::array<uint,32>;
@@ -721,6 +724,42 @@ void orderLeaves(Plan &plan, const Graph &q, const std::vector<uint> &order) {
 }
 
 
+// Grouped, unlabelled plans only. At a fixed depth, the suffix can
+// inspect the prefix through back edges and same-label exclusions. The
+// anchor is fixed for this plan invocation, so it need not be in the key.
+void prepareSuffixes(Plan &plan, bool noMasks, bool closeCycles) {
+    size_t end = plan.size();
+    for (size_t d = 2; d < end; ++d) {
+        auto &step = plan[d];
+        step.simple = noMasks && step.back.size() == 1;
+        if (closeCycles)
+            continue; // Residual path joins retain the entire prefix.
+        // Mirror extend's leaf factoring before memoizing the remainder.
+        while (plan[end - 1].factor_at == d)
+            end -= plan[end - 1].paired ? 2 : 1;
+        if (end < d + 2)
+            continue;
+        step.finish = step.simple && end == d + 2 && plan[d + 1].back.size() == 1;
+        uint32_t deps = 0;
+        auto include = [&](uint k) {
+            if (k >= 2 && k < d)
+                deps |= uint32_t{1} << k;
+        };
+        for (size_t v = d; v < end; ++v) {
+            for (auto b : plan[v].back)
+                include(b.parent);
+            for (uint k : plan[v].same)
+                include(k);
+        }
+        // Skip full prefixes and keys larger than two vertices. For a
+        // constant suffix use the fixed anchor as a nonzero key index.
+        if (std::popcount(deps) <= 2 && d > 2u + std::popcount(deps)) {
+            step.keyA = deps ? std::countr_zero(deps) : 1;
+            step.keyB = deps ? 31 - std::countl_zero(deps) : 1;
+        }
+    }
+}
+
 // If removing an already bound separator splits the remaining query,
 // finish a constrained component before opening a new one.
 void closeComponents(const Graph &q, std::vector<uint> &order) {
@@ -826,6 +865,7 @@ Tail findTail(const Graph &q, const std::vector<uint> &order, size_t labelCount)
 struct Branches {
     std::span<const Step> plan;
     size_t depth;
+    unsigned level;
     Required pivot;
     std::span<const uint> candidates;
     Path path;
@@ -843,6 +883,8 @@ struct Helpers {
     int arrived = 0, idle = 0;
     std::atomic<bool> available{false};
     size_t splits = 0, stolen = 0, shared = 0;
+    size_t nested = 0, nestedCandidates = 0, relayed = 0;
+    unsigned maxLevel = 0;
 
     // Called under lock. Once the range has been drained another owner
     // can publish, even while the last branches are still being searched.
@@ -856,6 +898,8 @@ struct Helpers {
 
 struct Probe {
     Helpers *pool = nullptr;
+    unsigned level = 0;
+    bool borrower = false;
     size_t work = 0;
     const Rows &rows;
     const std::vector<Plan> &plans;
@@ -970,9 +1014,13 @@ struct Probe {
             if (k < d)
                 count -= std::binary_search(list.begin(), list.end(), path[k]);
         for (uint p = head[u]; p != none; p = links[p].next)
-            if (links[p].label == step.label &&
-                std::find(path.begin(), path.begin() + d, links[p].to) == path.begin() + d)
-                ++count;
+            if (links[p].label == step.label) {
+                bool unused = true;
+                for (uint k : step.same)
+                    if (k < d && path[k] == links[p].to)
+                        unused = false;
+                count += unused;
+            }
         return count;
     }
     size_t pairCount(const Step &x, const Step &y, size_t d) const {
@@ -1005,6 +1053,13 @@ struct Probe {
                 visit(links[p].to);
         return std::min<uint64_t>(cap, pairs);
     }
+    // One private table per worker. A fresh anchor, orientation or
+    // borrowed range invalidates all entries before the first lookup.
+    struct Memo { uint a, b; size_t count; };
+    static constexpr size_t memoSize = 2048;
+    std::array<Memo, memoSize> memo;
+    std::array<uint8_t, memoSize> depths;
+    bool fresh = true;
     void extend(std::span<const Step> plan, size_t d) {
         if (plan.back().factor_at == d && rows.grouped() && !rows.edge_labels) {
             const auto &last = plan.back();
@@ -1026,6 +1081,43 @@ struct Probe {
             joinPath<true>(plan.size() - d, tail->labels, path[tail->left], path[tail->right], d))
             return;
         const Step &step = plan[d];
+        if (step.keyA && work >= 128) {
+            if (fresh) {
+                depths.fill(0);
+                fresh = false;
+            }
+            const uint x = path[step.keyA], y = path[step.keyB];
+            const size_t i = (x * 337u + y * 38u + d * 71u) % memo.size();
+            if (depths[i] == d && memo[i].a == x && memo[i].b == y) {
+                total += std::min(cap - total, memo[i].count);
+                return;
+            }
+            const size_t before = total;
+            expand(plan, d);
+            // A capped traversal may have skipped siblings.
+            if (total < cap) {
+                memo[i] = {x, y, total - before};
+                depths[i] = d;
+            }
+            return;
+        }
+        expand(plan, d);
+    }
+
+    void expand(std::span<const Step> plan, size_t d) {
+        const Step &step = plan[d];
+        if (step.simple) {
+            if (d + 1 == plan.size()) {
+                total += std::min(leaf(step, d), cap - total);
+                return;
+            }
+            const auto pivot = step.back.front();
+            const uint u = path[pivot.parent];
+            auto candidates = rows.range(u, step.label);
+            work += 1 + candidates.size();
+            scan<true>(plan, d, pivot, candidates, head[u]);
+            return;
+        }
         auto pivot = step.back.front();
         auto candidates = rows.range(path[pivot.parent], step.label);
         if (candidates.empty() && head[path[pivot.parent]] == none)
@@ -1048,28 +1140,34 @@ struct Probe {
         scan(plan, d, pivot, candidates, head[path[pivot.parent]]);
     }
 
+    template<bool Simple = false>
     void scan(std::span<const Step> plan, size_t d, Required pivot,
               std::span<const uint> candidates, uint first) {
         const Step &step = plan[d];
         auto try_one = [&](uint v) {
-            if (step.need && rows.masks && !fits(v, step.need))
+            if (!Simple && step.need && rows.masks && !fits(v, step.need))
                 return;
             for (uint k : step.same)
                 if (path[k] == v)
                     return;
-            for (auto b : step.back)
-                if (b.parent != pivot.parent && !has(path[b.parent], v, b.edge, step.label))
-                    return;
-            if (d + 1 == plan.size())
+            if constexpr (!Simple) {
+                for (auto b : step.back)
+                    if (b.parent != pivot.parent && !has(path[b.parent], v, b.edge, step.label))
+                        return;
+            }
+            if (!Simple && d + 1 == plan.size())
                 ++total;
             else {
                 path[d] = v;
-                extend(plan, d + 1);
+                if (Simple && step.finish)
+                    total += std::min(leaf(plan.back(), d + 1), cap - total);
+                else
+                    extend(plan, d + 1);
             }
         };
         auto visit = [&](const uint &v) {
-            if (rows.edgeLabel(&v) == pivot.edge &&
-                (rows.grouped() || rows.data.vlabels_[v] == step.label))
+            if (Simple || (rows.edgeLabel(&v) == pivot.edge &&
+                (rows.grouped() || rows.data.vlabels_[v] == step.label)))
                 try_one(v);
         };
         // Sample work below this prefix in batches. Leave cheap nodes
@@ -1077,7 +1175,8 @@ struct Probe {
         if (d + 2 < plan.size() && candidates.size() >= 12) {
             const size_t start = work;
             while (candidates.size() >= 12) {
-                if (work - start >= 512 && pool && pool->available.load(std::memory_order_relaxed)
+                if (work - start >= (level ? 512u : 1024u)
+                    && pool && pool->available.load(std::memory_order_relaxed)
                     && donate(plan, d, pivot, candidates)) {
                     if (total >= cap)
                         return;
@@ -1113,7 +1212,10 @@ struct Probe {
             if (i >= job.candidates.size())
                 break;
             auto part = job.candidates.subspan(i, 1);
-            scan(job.plan, job.depth, job.pivot, part, none);
+            if (job.plan[job.depth].simple)
+                scan<true>(job.plan, job.depth, job.pivot, part, none);
+            else
+                scan(job.plan, job.depth, job.pivot, part, none);
             taken += part.size();
         }
         return taken;
@@ -1125,21 +1227,29 @@ struct Probe {
         std::unique_lock guard(p.lock, std::try_to_lock);
         if (!guard || !p.idle || p.offer)
             return false;
-        Branches job{plan, d, pivot, candidates, path, tail, head};
+        Branches job{plan, d, level + 1, pivot, candidates, path, tail, head};
         p.offer = &job;
         p.available.store(false, std::memory_order_relaxed);
         ++p.splits;
         guard.unlock();
         p.changed.notify_all();
-        // Finish this range with the same cursor as borrowers. Neither
-        // side can publish nested jobs while processing borrowed branches.
-        pool = nullptr;
+        // Descendants can publish as soon as the outer range drains.
+        // Joining happens bottom-up, before the parent prefix is released.
+        ++level;
         browse(job);
-        pool = &p;
+        --level;
         guard.lock();
         p.withdraw(job);
         job.joined.wait(guard, [&] { return !job.helpers; });
-        p.shared += job.stolen != 0;
+        if (job.stolen) {
+            ++p.shared;
+            p.maxLevel = std::max(p.maxLevel, job.level);
+            if (level) {
+                ++p.nested;
+                p.relayed += borrower;
+                p.nestedCandidates += job.stolen;
+            }
+        }
         p.stolen += job.stolen;
         total += std::min(cap - total, job.sum);
         return true;
@@ -1150,7 +1260,6 @@ struct Probe {
     template<class Commit>
     void retire(int team, Commit commit) {
         auto &p = *pool;
-        pool = nullptr;
         std::unique_lock guard(p.lock);
         const int threshold = team - team / 8;
         if (++p.arrived == threshold || p.arrived == team)
@@ -1180,11 +1289,16 @@ struct Probe {
             guard.unlock();
             resetHubs();
             work = 0;
+            fresh = true;
             path = job.path;
             head = job.head;
             tail = job.tail;
             total = 0;
+            borrower = true;
+            level = job.level;
             const auto taken = browse(job);
+            level = 0;
+            borrower = false;
             guard.lock();
             job.stolen += taken;
             job.sum += std::min(cap - job.sum, total);
@@ -1323,6 +1437,7 @@ struct Probe {
                                !fits(path[1], plans[index][1].need)))
                 continue;
             tail = tails ? tails + index : nullptr;
+            fresh = true;
             extend(plans[index], 2);
         }
         return total;
@@ -1435,6 +1550,7 @@ void InterExecutor::SafeUpdates(size_t& edges, size_t& changed, size_t& positive
         const bool indexed = memoize && routes.empty();
         if (indexed)
             for (uint i = 0; i < plans.size(); ++i) {
+                prepareSuffixes(plans[i], !rows.masks, closeCycles);
                 for (size_t j = 2; j < plans[i].size(); ++j) {
                     if (plans[i][j].label >= 16)
                         continue;
@@ -1855,6 +1971,8 @@ void InterExecutor::SafeUpdates(size_t& edges, size_t& changed, size_t& positive
                   << " partitions=" << bands
                   << " advances=" << std::accumulate(advances.begin(), advances.end(), size_t{0})
                   << " splits=" << helpers.splits << " shared=" << helpers.shared << " stolen=" << helpers.stolen
+                  << " nested=" << helpers.nested << " nested_candidates=" << helpers.nestedCandidates
+                  << " relayed=" << helpers.relayed << " max_level=" << helpers.maxLevel
                   << " writers=" << writers << std::setprecision(10)
                   << " search=" << search_ms << " write=" << match_ms - search_ms
                   << " span_ms=" << std::max(0., last - first) << " begin_ms=" << first << " end_ms=" << last
