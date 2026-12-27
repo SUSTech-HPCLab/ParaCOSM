@@ -21,6 +21,7 @@
 #ifdef __linux__
 #include <sys/mman.h>
 #include <unistd.h>
+#include <sys/syscall.h>
 #endif
 
 namespace {
@@ -253,6 +254,7 @@ struct Step {
     std::vector<uint> same;
     size_t factor_at = 0;
     bool paired = false;
+    uint8_t leafA = 0, leafB = 0;
     uint32_t need = 0;
     bool simple = false;
     bool finish = false;
@@ -542,6 +544,19 @@ std::vector<Directions> cyclePaths(const Graph &q, const Rows &rows,
     }
     return routes;
 }
+// Sample once per parallel region. Without a binding policy or OS support,
+// keep one shared pool. Node placement never affects update visibility.
+constexpr bool localStealing = true;
+unsigned currentNode() {
+#if defined(__linux__) && defined(SYS_getcpu)
+    unsigned node;
+    if (omp_get_proc_bind() != omp_proc_bind_false &&
+        syscall(SYS_getcpu, nullptr, &node, nullptr) == 0)
+        return node;
+#endif
+    return 0;
+}
+
 // Two directed list nodes per accepted edge, built once for the whole team.
 // Only following a head published to this worker makes a node reachable.
 struct Delta {
@@ -565,6 +580,7 @@ struct Delta {
     }
     Delta(size_t vertices, size_t n) : links(new Link[2 * n]), scratch(new uint[vertices]) {}
 
+    std::vector<unsigned> nodes;
     void build(const std::vector<InsertUnit> &stream, const std::vector<uint> &labels, size_t threads,
                std::vector<uint> &selected, Rows &rows, const std::vector<std::vector<uint>> &adj) {
         // A small subset of workers scans the filtered edges in input order.
@@ -572,9 +588,14 @@ struct Delta {
         // endpoint so opposite directions always use the same row.
         // The remaining workers pack the initial adjacency concurrently.
         bool compact = false;
+        nodes.resize(threads);
+        size_t active = 0;
 #pragma omp parallel num_threads(threads) reduction(|| : compact)
         {
             const size_t tid = omp_get_thread_num();
+            nodes[tid] = currentNode();
+            if (!tid)
+                active = omp_get_num_threads();
             // Stripe whole row blocks to balance hot low-numbered vertices.
             // Each owner scans the same stream, so bound the number of scans.
             const auto owners = std::bit_floor(static_cast<unsigned>(
@@ -632,6 +653,7 @@ struct Delta {
                 rows.buildBlock(k, adj);
         }
         // Only rebuild if a repeated pair was found. The first occurrence wins in either direction.
+        nodes.resize(active);
         if (compact) {
             std::unordered_set<uint64_t> seen;
             seen.reserve(selected.size());
@@ -735,8 +757,26 @@ void prepareSuffixes(Plan &plan, bool noMasks, bool closeCycles) {
         if (closeCycles)
             continue; // Residual path joins retain the entire prefix.
         // Mirror extend's leaf factoring before memoizing the remainder.
-        while (plan[end - 1].factor_at == d)
-            end -= plan[end - 1].paired ? 2 : 1;
+        while (plan[end - 1].factor_at == d) {
+            auto &last = plan[end - 1];
+            const size_t n = end - (last.paired ? 2 : 1);
+            // Pair counts depend only on both parents and exclusions in
+            // the bound prefix. The anchor is constant during this search.
+            uint32_t mask = 0;
+            for (size_t j = n; j < end; ++j) {
+                uint parent = plan[j].back.front().parent;
+                if (parent >= 2)
+                    mask |= 1u << parent;
+                for (auto k : plan[j].same)
+                    if (k >= 2 && k < d)
+                        mask |= 1u << k;
+            }
+            if (last.paired && std::popcount(mask) <= 2 && d > 2u + std::popcount(mask)) {
+                last.leafA = mask ? std::countr_zero(mask) : 1;
+                last.leafB = mask ? 31 - std::countl_zero(mask) : 1;
+            }
+            end = n;
+        }
         if (end < d + 2)
             continue;
         step.finish = step.simple && end == d + 2 && plan[d + 1].back.size() == 1;
@@ -871,16 +911,18 @@ struct Branches {
     Path path;
     const Tail *tail;
     uint *head;
+    size_t ownerNode;
     alignas(64) std::atomic<size_t> next{0};
     size_t helpers = 0, sum = 0, stolen = 0;
     std::condition_variable joined{};
 };
 
-struct Helpers {
+struct alignas(64) Helpers {
     std::mutex lock;
     std::condition_variable changed;
     Branches *offer = nullptr;
-    int arrived = 0, idle = 0;
+    int idle = 0;
+    size_t remoteCandidates = 0, remoteBorrows = 0;
     std::atomic<bool> available{false};
     size_t splits = 0, stolen = 0, shared = 0;
     size_t nested = 0, nestedCandidates = 0, relayed = 0;
@@ -896,8 +938,39 @@ struct Helpers {
     }
 };
 
+// A borrowed subtree refers to the owner's private head array. Keep that
+// handoff local. Whole chunks can still migrate after local queues drain.
+struct Domains {
+    std::vector<unsigned> ids;
+    std::vector<Helpers> pools;
+    alignas(64) std::atomic<int> arrived{0};
+
+    explicit Domains(std::vector<unsigned> nodes)
+        : ids(uniqueNodes(std::move(nodes))), pools(ids.size()) {}
+    static std::vector<unsigned> uniqueNodes(std::vector<unsigned> ids) {
+        std::sort(ids.begin(), ids.end());
+        ids.erase(std::unique(ids.begin(), ids.end()), ids.end());
+        return ids;
+    }
+    size_t index(unsigned node) const {
+        auto it = std::find(ids.begin(), ids.end(), node);
+        return it == ids.end() ? 0 : it - ids.begin();
+    }
+    void arrive(int team, int threshold) {
+        // Only the write threshold and final arrival require global wakes.
+        // Acquire each wait mutex separately to avoid missing either signal.
+        const int n = 1 + arrived.fetch_add(1);
+        if (n == threshold || n == team)
+            for (auto &p : pools) {
+                std::lock_guard guard(p.lock);
+                p.changed.notify_all();
+            }
+    }
+};
+
 struct Probe {
     Helpers *pool = nullptr;
+    size_t home = 0;
     unsigned level = 0;
     bool borrower = false;
     size_t work = 0;
@@ -1010,9 +1083,13 @@ struct Probe {
         auto list = rows.range(u, step.label);
         size_t count = list.size();
         // A paired leaf has one same-label sibling outside the prefix.
+        if (step.same.empty() && head[u] == none)
+            return count;
         for (uint k : step.same)
             if (k < d)
-                count -= std::binary_search(list.begin(), list.end(), path[k]);
+                count -= list.size() <= 12
+                    ? std::find(list.begin(), list.end(), path[k]) != list.end()
+                    : std::binary_search(list.begin(), list.end(), path[k]);
         for (uint p = head[u]; p != none; p = links[p].next)
             if (links[p].label == step.label) {
                 bool unused = true;
@@ -1056,38 +1133,64 @@ struct Probe {
     // One private table per worker. A fresh anchor, orientation or
     // borrowed range invalidates all entries before the first lookup.
     struct Memo { uint a, b; size_t count; };
-    static constexpr size_t memoSize = 2048;
+    static constexpr size_t memoSize = 8192;
     std::array<Memo, memoSize> memo;
     std::array<uint8_t, memoSize> depths;
-    bool fresh = true;
-    void extend(std::span<const Step> plan, size_t d) {
-        if (plan.back().factor_at == d && rows.grouped() && !rows.edge_labels) {
-            const auto &last = plan.back();
-            const size_t n = plan.size() - (last.paired ? 2 : 1);
-            const size_t factor = last.paired ? pairCount(plan[n], last, d) : leaf(last, d);
-            if (!factor)
-                return;
-            if (d == n) {
-                total += std::min(factor, cap - total);
-                return;
+    // Avoid clearing the full table for small searches. On growth, old
+    // entries remain valid (full key checked), but may become misses.
+    size_t validSlots = 0;
+    size_t cacheSlot(uint x, uint y, size_t tag) {
+        if (!validSlots) {
+            validSlots = memoSize / 4;
+            std::fill_n(depths.begin(), validSlots, 0);
+        }
+        if (validSlots < memoSize && work >= memoSize) {
+            std::fill(depths.begin() + validSlots, depths.end(), 0);
+            validSlots = memoSize;
+        }
+        return (x * 337u + y * 38u + tag * 71u) & (validSlots - 1);
+    }
+    void factorLeaves(std::span<const Step> plan, size_t d) {
+        const auto &last = plan.back();
+        const size_t n = plan.size() - (last.paired ? 2 : 1);
+        auto calc = [&] { return last.paired ? pairCount(plan[n], last, d) : leaf(last, d); };
+        size_t factor;
+        if (last.leafA && work >= 128) {
+            const uint x = path[last.leafA], y = path[last.leafB];
+            // A truncated plan ends in exactly one such pair. Separate
+            // its cache tag from all ordinary suffix depths (at most 31).
+            const auto id = plan.size() + 32;
+            const size_t i = cacheSlot(x, y, id);
+            if (depths[i] == id && memo[i].a == x && memo[i].b == y)
+                factor = memo[i].count;
+            else {
+                factor = calc();
+                memo[i] = {x, y, factor};
+                depths[i] = id;
             }
-            const size_t before = total;
-            extend(plan.first(n), d);
-            const size_t added = total - before;
-            total = added > (cap - before) / factor ? cap : before + added * factor;
+        } else
+            factor = calc();
+        if (!factor)
+            return;
+        if (d == n) {
+            total += std::min(factor, cap - total);
             return;
         }
+        const size_t before = total;
+        extend(plan.first(n), d);
+        const size_t added = total - before;
+        total = added > (cap - before) / factor ? cap : before + added * factor;
+    }
+    void extend(std::span<const Step> plan, size_t d) {
+        if (plan.back().factor_at == d && rows.grouped() && !rows.edge_labels)
+            return factorLeaves(plan, d);
         if (tail && tail->start == d &&
             joinPath<true>(plan.size() - d, tail->labels, path[tail->left], path[tail->right], d))
             return;
         const Step &step = plan[d];
         if (step.keyA && work >= 128) {
-            if (fresh) {
-                depths.fill(0);
-                fresh = false;
-            }
             const uint x = path[step.keyA], y = path[step.keyB];
-            const size_t i = (x * 337u + y * 38u + d * 71u) % memo.size();
+            const size_t i = cacheSlot(x, y, d);
             if (depths[i] == d && memo[i].a == x && memo[i].b == y) {
                 total += std::min(cap - total, memo[i].count);
                 return;
@@ -1170,6 +1273,26 @@ struct Probe {
                 (rows.grouped() || rows.data.vlabels_[v] == step.label)))
                 try_one(v);
         };
+        // A final child of this candidate will read its offsets and
+        // delta head. Issue those loads while scanning the preceding batch.
+#if defined(__GNUC__) || defined(__clang__)
+        if constexpr (Simple) {
+            if (step.finish && candidates.size() >= 16 && plan.back().back.front().parent == d) {
+                while (candidates.size() >= 16) {
+                    for (uint w : candidates.subspan(8, 8)) {
+                        __builtin_prefetch(rows.offsets.get() + rows.stride * w);
+                        __builtin_prefetch(head + w);
+                    }
+                    for (const uint &v : candidates.first(8)) {
+                        visit(v);
+                        if (total >= cap)
+                            return;
+                    }
+                    candidates = candidates.subspan(8);
+                }
+            }
+        }
+#endif
         // Sample work below this prefix in batches. Leave cheap nodes
         // serial and keep incremental links exclusively on the owner.
         if (d + 2 < plan.size() && candidates.size() >= 12) {
@@ -1227,7 +1350,7 @@ struct Probe {
         std::unique_lock guard(p.lock, std::try_to_lock);
         if (!guard || !p.idle || p.offer)
             return false;
-        Branches job{plan, d, level + 1, pivot, candidates, path, tail, head};
+        Branches job{plan, d, level + 1, pivot, candidates, path, tail, head, home};
         p.offer = &job;
         p.available.store(false, std::memory_order_relaxed);
         ++p.splits;
@@ -1258,27 +1381,26 @@ struct Probe {
     // Idle probes can lend their private scratch both before the write
     // gate and after committing rows. A borrower never advances the heads.
     template<class Commit>
-    void retire(int team, Commit commit) {
+    void retire(Domains &domains, int team, Commit commit) {
         auto &p = *pool;
-        std::unique_lock guard(p.lock);
         const int threshold = team - team / 8;
-        if (++p.arrived == threshold || p.arrived == team)
-            p.changed.notify_all();
+        domains.arrive(team, threshold);
+        std::unique_lock guard(p.lock);
         bool wrote = false;
         for (;;) {
-            if (!wrote && p.arrived >= threshold) {
+            if (!wrote && domains.arrived.load() >= threshold) {
                 guard.unlock();
                 commit();
                 wrote = true;
                 guard.lock();
             }
-            if (p.arrived == team)
+            if (domains.arrived.load() == team)
                 return;
             if (!p.offer) {
                 ++p.idle;
                 p.available.store(true, std::memory_order_relaxed);
                 p.changed.wait(guard, [&] {
-                    return p.offer || p.arrived >= (wrote ? team : threshold);
+                    return p.offer || domains.arrived.load() >= (wrote ? team : threshold);
                 });
                 --p.idle;
                 p.available.store(p.idle && !p.offer, std::memory_order_relaxed);
@@ -1289,7 +1411,7 @@ struct Probe {
             guard.unlock();
             resetHubs();
             work = 0;
-            fresh = true;
+            validSlots = 0;
             path = job.path;
             head = job.head;
             tail = job.tail;
@@ -1301,6 +1423,10 @@ struct Probe {
             borrower = false;
             guard.lock();
             job.stolen += taken;
+            if (home != job.ownerNode) {
+                p.remoteCandidates += taken;
+                ++p.remoteBorrows;
+            }
             job.sum += std::min(cap - job.sum, total);
             if (!--job.helpers)
                 job.joined.notify_one();
@@ -1316,7 +1442,10 @@ struct Probe {
     };
     std::unique_ptr<Entry[]> table;
     size_t used = 0;
-    std::array<int, 1024> heads;
+    // A bit validates a bucket for this join. Only clear the bitmap.
+    // Left-arm overflow falls back to DFS before a 16-bit index can wrap.
+    std::array<uint16_t, 8192> heads;
+    std::array<uint64_t, 128> occupied;
     uint walk[5]{};
     uint a, b;
     template <int N, bool Left, bool CheckPrefix, int D = 0> void arm(uint v, const uint *labels) {
@@ -1324,9 +1453,10 @@ struct Probe {
         constexpr int len = Left ? cut : N - 1 - cut;
         constexpr int k = Left ? D : N - 3 - D;
         auto visit = [&](uint w) {
-            if constexpr (!Left && D + 1 == len)
-                if (heads[w % heads.size()] < 0)
+            if constexpr (!Left && D + 1 == len) {
+                if (!(occupied[(w / 64) % occupied.size()] & (uint64_t{1} << (w % 64))))
                     return;
+            }
             if constexpr (CheckPrefix) {
                 if (std::find(path.begin(), path.begin() + prefix, w) != path.begin() + prefix)
                     return;
@@ -1339,14 +1469,19 @@ struct Probe {
             } else {
                 auto &h = heads[w % heads.size()];
                 if constexpr (Left) {
-                    Entry x{w, {}, h};
+                    auto &word = occupied[(w / 64) % occupied.size()];
+                    const auto bit = uint64_t{1} << (w % 64);
+                    Entry x{w, {}, (word & bit) ? h : -1};
+                    word |= bit;
                     std::copy_n(walk, D, x.inner);
-                    h = int(used);
+                    h = static_cast<uint16_t>(used);
                     table[used++] = x;
                 } else {
                     for (int i = h; i >= 0; i = table[i].next) {
                         auto &x = table[i];
-                        bool ok = x.mid == w;
+                        if (x.mid != w)
+                            continue;
+                        bool ok = true;
                         for (int j = 0; j < cut - 1; ++j)
                             for (int t = 0; t < D; ++t)
                                 ok &= x.inner[j] != walk[t];
@@ -1357,8 +1492,18 @@ struct Probe {
                 }
             }
         };
-        for (uint w : rows.neighbors(v, labels[k])) {
-            visit(w);
+        auto next = rows.neighbors(v, labels[k]);
+        for (size_t i = 0; i < next.size(); ++i) {
+#if defined(__GNUC__) || defined(__clang__)
+            if constexpr (D + 1 < len) {
+                if (i + 4 < next.size()) {
+                    const auto future = next[i + 4];
+                    __builtin_prefetch(rows.offsets.get() + rows.stride * future + labels[Left ? k + 1 : k - 1]);
+                    __builtin_prefetch(head + future);
+                }
+            }
+#endif
+            visit(next[i]);
             if (total >= cap || used >= 65536) [[unlikely]]
                 return;
         }
@@ -1373,7 +1518,7 @@ struct Probe {
     }
     template <int N, bool CheckPrefix> bool meet(const uint *labels) {
         used = 0;
-        heads.fill(-1);
+        occupied.fill(0);
         arm<N, true, CheckPrefix>(a, labels);
         if (used >= 65536)
             return false;
@@ -1391,9 +1536,38 @@ struct Probe {
         const uint *labels = route.fwd.data();
         auto x = rows.neighbors(a, labels[0]).size();
         auto y = rows.neighbors(b, labels[n - 1]).size();
-        if ((!x && head[a] == none) || (!y && head[b] == none))
+        auto empty = [&](uint u, uint label) {
+            for (uint p = head[u]; p != none; p = links[p].next)
+                if (links[p].label == label)
+                    return false;
             return true;
-        if (x < y) {
+        };
+        if ((!x && empty(a, labels[0])) || (!y && empty(b, labels[n - 1])))
+            return true;
+        if (n >= 4) {
+            // Estimate two-hop fanout, counting a nonempty delta list
+            // as one possible continuation. Only a zero proves emptiness.
+            auto paths = [&](uint root, const uint *sequence) {
+                size_t count = 0;
+                auto add = [&](uint w) {
+                    if (w != a && w != b)
+                        count += rows.neighbors(w, sequence[1]).size() + (head[w] != none);
+                };
+                for (uint w : rows.neighbors(root, sequence[0]))
+                    add(w);
+                for (uint p = head[root]; p != none; p = links[p].next)
+                    if (links[p].label == sequence[0])
+                        add(links[p].to);
+                return count;
+            };
+            x = paths(a, route.fwd.data());
+            y = paths(b, route.rev.data());
+            if (!x || !y)
+                return true;
+        }
+        // Put higher fanout on the shorter arm, or build the smaller
+        // table when both arms have the same length.
+        if ((n % 2 == 0 && x < y) || (n % 2 != 0 && x > y)) {
             std::swap(a, b);
             labels = route.rev.data();
         }
@@ -1437,7 +1611,7 @@ struct Probe {
                                !fits(path[1], plans[index][1].need)))
                 continue;
             tail = tails ? tails + index : nullptr;
-            fresh = true;
+            validSlots = 0;
             extend(plans[index], 2);
         }
         return total;
@@ -1650,6 +1824,7 @@ void InterExecutor::SafeUpdates(size_t& edges, size_t& changed, size_t& positive
                 data_graph_.ReserveNeighbors(v, extra);
             }
         };
+        Domains domains(delta.nodes);
         // On wide teams, overlap adjacency reservations with seed construction.
         // The other workers only touch immutable links and shared seed tables.
 #pragma omp parallel num_threads(threads)
@@ -1690,7 +1865,7 @@ void InterExecutor::SafeUpdates(size_t& edges, size_t& changed, size_t& positive
         // Each block exclusively owns both vectors of every row it touches.
         // No scalar graph metadata is published until the team joins.
         alignas(64) std::atomic<size_t> nextBlock{0};
-        Helpers helpers;
+        std::vector<size_t> remoteJobs(threads);
         auto commitRows = [&](size_t tid) {
             bool wrote = false;
             std::vector<std::pair<uint, uint>> pending;
@@ -1788,14 +1963,40 @@ void InterExecutor::SafeUpdates(size_t& edges, size_t& changed, size_t& positive
 #pragma omp parallel num_threads(threads)
         {
             const int tid = omp_get_thread_num();
+            const size_t home = domains.index(currentNode());
             Probe worker{rows, plans, gf->max_num_results_, routes, delta, heads + tid * pitch};
-            worker.pool = &helpers;
+            worker.home = home;
+            worker.pool = &domains.pools[localStealing ? home : 0];
             worker.dispatch = &dispatch;
             worker.tails = tails.empty() ? nullptr : tails.data();
             size_t cursor = 0, done = 0;
             // Neighbouring workers share a queue and its incoming heads.
             const int team = omp_get_num_threads();
+            const size_t groups = domains.ids.size();
+            // Alternate the direction of full stripes so early and
+            // late partitions are spread over the same set of nodes.
+            auto owner = [groups, bands](size_t i) {
+                const size_t slot = i / groups;
+                if ((slot & 1) && slot < bands / groups)
+                    return groups - 1 - i % groups;
+                return i % groups;
+            };
             size_t lane = size_t(tid) * bands / team;
+            // Stripe early and late partitions across nodes. Distribute the
+            // workers on each node evenly among its initial queues.
+            if (localStealing && groups > 1 && home < bands && delta.nodes.size() == size_t(team)) {
+                size_t rank = 0, peers = 0;
+                for (int t = 0; t < team; ++t)
+                    if (delta.nodes[t] == domains.ids[home]) {
+                        rank += t < tid;
+                        ++peers;
+                    }
+                if (peers && rank < peers) {
+                    const size_t stripe = rank * (1 + (bands - home - 1) / groups) / peers;
+                    lane = stripe * groups + owner(stripe * groups + home);
+                }
+            }
+            size_t remote = 0;
             size_t current = bands;
             size_t moves = 0;
             while (!stop) {
@@ -1803,12 +2004,19 @@ void InterExecutor::SafeUpdates(size_t& edges, size_t& changed, size_t& positive
                 const size_t chunk = lane * (band / grain) + local;
                 if (local >= band / grain || chunk >= chunks) {
                     size_t r = 0;
+                    // Prefer nearby work, but avoid copying a full seed
+                    // for a nearly drained queue when another has a long tail.
                     for (size_t i = 0; i < bands; ++i) {
-                        auto pos = queues[i].pos.load(std::memory_order_relaxed);
-                        auto end = std::min(chunks, (i + 1) * (band / grain));
-                        auto next = i * (band / grain) + pos;
-                        if (next < end && end - next > r) {
-                            r = end - next;
+                        const auto pos = queues[i].pos.load(std::memory_order_relaxed);
+                        const auto end = std::min(chunks, (i + 1) * (band / grain));
+                        const auto next = i * (band / grain) + pos;
+                        if (next >= end)
+                            continue;
+                        size_t score = end - next;
+                        if (localStealing && groups > 1 && owner(i) == home)
+                            score += score / 4;
+                        if (score > r) {
+                            r = score;
                             lane = i;
                         }
                     }
@@ -1823,6 +2031,10 @@ void InterExecutor::SafeUpdates(size_t& edges, size_t& changed, size_t& positive
                 if (current != lane) {
                     current = lane;
                     ++loads[tid];
+                    if (localStealing)
+                        remote += owner(lane) != home;
+                    else if (delta.nodes.size() == size_t(team))
+                        remote += delta.nodes[(lane * team + bands - 1) / bands] != domains.ids[home];
                     const size_t first = chunk * grain;
                     const size_t start = lane * band;
                     const size_t past = std::min(selected.size(), start + band);
@@ -1864,15 +2076,28 @@ void InterExecutor::SafeUpdates(size_t& edges, size_t& changed, size_t& positive
             }
 
             jobs[tid] = done;
+            remoteJobs[tid] = remote;
             advances[tid] = moves;
             timing[tid].search = ms(t0);
-            worker.retire(team, [&] {
+            worker.retire(domains, team, [&] {
                 // As before, write only after 7/8 of the team has finished
                 // and every chunk is claimed. Otherwise defer to prefix repair.
                 if (nextBlock.load(std::memory_order_relaxed) ||
                     std::none_of(claimed.begin(), claimed.end(), unclaimed))
                     commitRows(tid);
             });
+        }
+        Helpers helpers;
+        for (auto &p : domains.pools) {
+            helpers.splits += p.splits;
+            helpers.shared += p.shared;
+            helpers.stolen += p.stolen;
+            helpers.remoteCandidates += p.remoteCandidates;
+            helpers.remoteBorrows += p.remoteBorrows;
+            helpers.nested += p.nested;
+            helpers.nestedCandidates += p.nestedCandidates;
+            helpers.relayed += p.relayed;
+            helpers.maxLevel = std::max(helpers.maxLevel, p.maxLevel);
         }
         double search_ms = 0;
         for (auto &t : timing)
@@ -1973,6 +2198,9 @@ void InterExecutor::SafeUpdates(size_t& edges, size_t& changed, size_t& positive
                   << " splits=" << helpers.splits << " shared=" << helpers.shared << " stolen=" << helpers.stolen
                   << " nested=" << helpers.nested << " nested_candidates=" << helpers.nestedCandidates
                   << " relayed=" << helpers.relayed << " max_level=" << helpers.maxLevel
+                  << " remote_candidates=" << helpers.remoteCandidates << " remote_borrows=" << helpers.remoteBorrows
+                  << " domains=" << domains.ids.size()
+                  << " remote_loads=" << std::accumulate(remoteJobs.begin(), remoteJobs.end(), size_t{0})
                   << " writers=" << writers << std::setprecision(10)
                   << " search=" << search_ms << " write=" << match_ms - search_ms
                   << " span_ms=" << std::max(0., last - first) << " begin_ms=" << first << " end_ms=" << last
