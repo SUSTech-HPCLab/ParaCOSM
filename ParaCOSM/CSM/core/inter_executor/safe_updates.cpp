@@ -259,10 +259,13 @@ struct Step {
     uint32_t need = 0;
     bool simple = false;
     bool finish = false;
+    // Valid prefix positions are 0..31. Reserve an out-of-range key
+    // for a factored two-edge arm in the existing memo dispatch.
+    static constexpr uint8_t arm = 32;
     uint8_t keyA = 0, keyB = 0, keyC = 0;
     uint8_t boundNeighbors = 0;
     bool localLeaf = false;
-    bool pendant = false;
+    bool reusePair = false;
 };
 using Plan = std::vector<Step>;
 using Path = std::array<uint,32>;
@@ -800,6 +803,10 @@ void prepareSuffixes(Plan &plan, bool noMasks, bool packThree) {
                     if (k >= 2 && k < d)
                         mask |= 1u << k;
             }
+            // Cache the intersection only when a later exclusion
+            // can change while both parent rows stay fixed.
+            if (last.paired && !plan[n].same.empty())
+                last.reusePair = std::max(last.back.front().parent, plan[n].back.front().parent) + 1 < d;
             // A single leaf with no unknown exclusion is cheaper to
             // count directly than to probe the memo table.
             if ((last.paired || last.same.size() > last.boundNeighbors) &&
@@ -816,14 +823,18 @@ void prepareSuffixes(Plan &plan, bool noMasks, bool packThree) {
             const auto &child = plan[end - 1];
             if (child.factor_at == d + 1 && !child.paired && child.back.front().parent == d &&
                 child.same.size() == child.boundNeighbors) {
-                step.pendant = true;
+                bool independent = true;
                 for (size_t j = d + 1; j + 1 < end; ++j) {
                     for (auto b : plan[j].back)
                         if (b.parent == d)
-                            step.pendant = false;
+                            independent = false;
                     for (uint k : plan[j].same)
                         if (k == d)
-                            step.pendant = false;
+                            independent = false;
+                }
+                if (independent) {
+                    step.keyA = Step::arm;
+                    continue;
                 }
             }
         }
@@ -1377,7 +1388,7 @@ struct Probe {
         // Multiple branches can reuse the unfiltered intersection. Only
         // cache it within this frozen update. Subtract each bound vertex
         // from both sets and, if present in both, from the intersection.
-        if (!x.same.empty() && b.size() >= 4 && work >= 128) {
+        if (y.reusePair && b.size() >= 4 && work >= 128) {
             auto &r = overlaps[(31 * u + 7 * v + x.label) % overlaps.size()];
             if (r.a != u || r.b != v || r.label != x.label) {
                 uint na = a.size(), nb = b.size(), both = 0;
@@ -1540,9 +1551,9 @@ struct Probe {
         if (plan.back().factor_at == d && rows.grouped() && !rows.edge_labels)
             return factorLeaves(plan, d);
         const Step &step = plan[d];
-        if (step.pendant && work >= 128)
-            return foldArm(plan, d);
         if (step.keyA && work >= 128) {
+            if (step.keyA == Step::arm)
+                return foldArm(plan, d);
             uint x = path[step.keyA], y = path[step.keyB];
             if (step.keyC) {
                 const uint z = path[step.keyC];
@@ -1873,7 +1884,7 @@ struct Probe {
             if (!p.offer) {
                 // Keep helpers for late splits without parking a whole
                 // socket on the last owner's condition variable.
-                if (wrote && p.idle >= 4)
+                if (wrote && !p.shared && p.idle >= 4)
                     return;
                 ++p.idle;
                 p.available.store(true, std::memory_order_relaxed);
@@ -2526,7 +2537,9 @@ void InterExecutor::SafeUpdates(size_t& edges, size_t& changed, size_t& positive
                         break;
                     // Use the same locality-weighted estimate as the victim
                     // selection. Direction only affects work distribution.
-                    reverse = r <= band / grain / 2;
+                    // When search dominates, preserve the forward order for
+                    // heavy chunks. Amortize a clock read over an entire lane.
+                    reverse = r <= band / grain / 2 && ms(t0) <= 0.05 * done;
                     continue;
                 }
                 const size_t chunk = reverse ? limit - 1 - (ticket >> 32) : begin + uint32_t(ticket);
