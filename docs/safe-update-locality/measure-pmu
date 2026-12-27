@@ -1,0 +1,41 @@
+#!/bin/bash
+# Xeon Platinum 8160, CPUs 0 and 48 are the PMU representatives of sockets 0 and 1.
+# Requires pre-existing perf permissions. This script does not change host policy.
+set -euo pipefail
+export LC_ALL=C
+mkdir -p pmu
+tmp=$(mktemp -d)
+export PCSM_PERF_CTL=$tmp/ctl PCSM_PERF_ACK=$tmp/ack
+trap 'rm -f "$PCSM_PERF_CTL" "$PCSM_PERF_ACK";rmdir "$tmp"' EXIT
+mkfifo "$PCSM_PERF_CTL" "$PCSM_PERF_ACK"
+core='mem_load_retired.l3_miss:u,mem_load_l3_miss_retired.local_dram:u,mem_load_l3_miss_retired.remote_dram:u'
+imc=$(printf 'uncore_imc_%d/cas_count_read/,uncore_imc_%d/cas_count_write/,' 0 0 1 1 2 2 3 3 4 4 5 5)
+imc=${imc%,}
+denied=0
+for mode in core imc;do
+  opts=()
+  events=$core
+  if [[ $mode == imc ]];then
+    opts=(-a -C 0,48)
+    events=$imc
+  fi
+  if ! perf stat "${opts[@]}" -e "$events" -- true >"pmu/$mode.check" 2>&1;then
+    head -3 "pmu/$mode.check"
+    denied=1
+    continue
+  fi
+  for q in 58 28 24;do for t in 16 32;do for rep in 1 2 3;do
+    if [[ $mode == imc ]];then
+      opts=(-a -C 0)
+      if [[ $t == 32 ]];then opts=(-a -C 0,48);fi
+    fi
+    for bin in base safe_updates;do
+      f="pmu/$mode-$q-$t-$rep-$bin"
+      timeout 300 perf stat "${opts[@]}" --no-big-num -x ';' -D -1 \
+        --control="fifo:$PCSM_PERF_CTL,$PCSM_PERF_ACK" -e "$events" -o "$f.csv" \
+        -- ./bench pmu_"$bin" "az/8v/Q_$q" "$t" safe_parallel 0 >"$f.log" 2>&1
+      grep 'team_ms=' "$f.log"
+    done
+  done;done;done
+done
+exit "$denied"

@@ -1,0 +1,10 @@
+#!/bin/bash
+set -euo pipefail
+export LC_ALL=C
+mkdir -p pmu
+d=$(mktemp -d)
+export PCSM_PERF_CTL=$d/ctl PCSM_PERF_ACK=$d/ack
+trap 'rm -f "$PCSM_PERF_CTL" "$PCSM_PERF_ACK";rmdir "$d"' EXIT
+mkfifo "$PCSM_PERF_CTL" "$PCSM_PERF_ACK"
+timeout 40 perf stat --null -D -1 --control="fifo:$PCSM_PERF_CTL,$PCSM_PERF_ACK" -- ./bench pmu_base az/8v/Q_24 16 safe_parallel 0 > pmu/gate.log 2>&1
+grep -E 'team_ms|matches|enabled|disabled' pmu/gate.log

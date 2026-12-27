@@ -1,0 +1,8 @@
+#!/bin/bash
+set -eu
+mkdir -p samples
+for q in 58 28 24;do for t in 32 16;do for exe in "$@";do
+  f="samples/$q-$t-$exe.log"
+  ./bench "sample_$exe" az/8v/Q_$q "$t" safe_parallel 0 >"$f" 2>&1
+  grep -q 'Parallel applied' "$f"
+done;done;done
