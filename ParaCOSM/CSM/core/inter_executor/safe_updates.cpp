@@ -14,6 +14,7 @@
 #include <numeric>
 #include <limits>
 #include <memory>
+#include <new>
 #include <iomanip>
 #include <span>
 #include <stdexcept>
@@ -260,6 +261,7 @@ struct Step {
     bool finish = false;
     uint8_t keyA = 0, keyB = 0, keyC = 0;
     uint8_t boundNeighbors = 0;
+    bool localLeaf = false;
 };
 using Plan = std::vector<Step>;
 using Path = std::array<uint,32>;
@@ -789,7 +791,7 @@ void prepareSuffixes(Plan &plan, bool noMasks, bool packThree) {
                     if (k >= 2 && k < d)
                         mask |= 1u << k;
             }
-            if (last.paired && std::popcount(mask) <= 2 && d > 2u + std::popcount(mask)) {
+            if (std::popcount(mask) <= 2 && d > 2u + std::popcount(mask)) {
                 last.leafA = mask ? std::countr_zero(mask) : 1;
                 last.leafB = mask ? 31 - std::countl_zero(mask) : 1;
             }
@@ -992,6 +994,90 @@ struct Domains {
     }
 };
 
+// Estimate reuse from the leaf runs requested across anchor plans. For
+// each parent label project at most one run onto a word per vertex and
+// node. Never copy the target array or mutable prefix state.
+struct LeafIndex {
+    std::array<uint, 16> hot{};
+    std::vector<std::unique_ptr<uint[]>> copies;
+    bool enabled = false;
+
+    void prepare(std::vector<Plan> &plans, const Rows &rows, size_t nodes) {
+        // Bound the optional allocation to 8 MiB per node and 32 MiB total.
+        if (!rows.vertices || rows.vertices > (1u << 21) || nodes > (1u << 23) / rows.vertices)
+            return;
+        unsigned freq[16][16]{};
+        unsigned peak = 0, deep = 0;
+        for (const auto &plan : plans) {
+            for (size_t j = 2; j < plan.size(); ++j) {
+                const auto &x = plan[j];
+                if (x.back.size() != 1 || x.label >= rows.stride - 1 || x.paired ||
+                    x.same.size() != x.boundNeighbors + 1u ||
+                    (!x.factor_at && j + 1 < plan.size()))
+                    continue;
+                const uint l = plan[x.back.front().parent].label;
+                if (l < 16) {
+                    // Early leaf factors can be evaluated only a few
+                    // times even when present in many anchor plans.
+                    deep += (x.factor_at ? x.factor_at : j) >= 6;
+                    const auto n = ++freq[l][x.label];
+                    if (n > freq[l][hot[l]])
+                        hot[l] = x.label;
+                    peak = std::max(peak, n);
+                }
+            }
+        }
+        // An isolated leaf lookup rarely repays first touch. Require
+        // repeated runs, including at least one used in four plans.
+        if (peak < 4 || deep < 2)
+            return;
+        for (auto &plan : plans)
+            for (auto &x : plan)
+                if (x.back.size() == 1) {
+                    const auto l = plan[x.back.front().parent].label;
+                    x.localLeaf = l < 16 && x.label == hot[l] && freq[l][hot[l]] >= 2;
+                }
+        for (uint l = 0; l < hot.size(); ++l)
+            if (freq[l][hot[l]] < 2)
+                hot[l] = Delta::none;
+        copies.resize(nodes);
+        for (auto &ptr : copies) {
+            ptr.reset(new (std::nothrow) uint[rows.vertices]);
+            if (!ptr) {
+                copies.clear();
+                return;
+            }
+        }
+        enabled = true;
+    }
+
+    // Bound workers first-touch disjoint slices of their node's replica.
+    void populate(const Rows &rows, const Domains &domains,
+                  const std::vector<unsigned> &nodes, size_t tid) {
+        const auto id = nodes[tid];
+        auto *dst = copies[domains.index(id)].get();
+        const size_t rank = std::count(nodes.begin(), nodes.begin() + tid, id);
+        const size_t n = std::count(nodes.begin(), nodes.end(), id);
+        const auto end = rows.vertices * (rank + 1) / n;
+        for (size_t v = rows.vertices * rank / n; v < end; ++v) {
+            // Sparse vertex IDs leave NOT_EXIST holes in the label array.
+            const uint parent = rows.data.vlabels_[v];
+            if (parent >= hot.size())
+                continue;
+            const uint label = hot[parent];
+            if (label == Delta::none)
+                continue;
+            const auto list = rows.neighbors(v, label);
+            // Upper 16 bits: static cardinality (65535 means fallback).
+            // Lower 16 bits: a one-sided membership filter.
+            uint bits = 0;
+            for (uint w : list)
+                bits |= 1u << (w & 15);
+            dst[v] = bits | (std::min<size_t>(65535, list.size()) << 16);
+        }
+    }
+};
+
 // Borrow the packed adjacency for one probe. Keep its immutable pointers
 // and layout next to the DFS state. The owner outlives all borrowers.
 struct ReadRows {
@@ -1055,6 +1141,7 @@ struct Probe {
     // edges only. Larger lists use the usual sorted lookup and link scan.
     struct Hub {
         uint vertex = none, label = 0;
+        size_t count = 0;
         std::vector<uint> slots;
         size_t home(uint w) const {
             return (uint64_t(w) * 11400714819323198485ull) >> (64 - std::countr_zero(slots.size()));
@@ -1097,6 +1184,7 @@ struct Probe {
             for (uint p = head[u]; p != none; p = links[p].next)
                 if (links[p].label == label)
                     add(links[p].to);
+            h.count = n;
             h.label = label;
             h.vertex = u;
             cached = true;
@@ -1127,16 +1215,52 @@ struct Probe {
                 return links[p].edge == l;
         return false;
     }
-    // Count the unused neighbours of a single bound parent. All static
-    // candidates already have the right vertex label and edge label zero.
+    const uint *projected = nullptr;
+    // The index summarizes static neighbours only. A clear bit proves
+    // absence. On collisions, saturated counts or multiple exclusions
+    // use the original exact test. Always inspect the visible links.
     size_t leaf(const Step &step, size_t d) const {
         const uint u = path[step.back.front().parent];
+        auto unknown = std::span<const uint>(step.same).subspan(step.boundNeighbors);
+        if (step.localLeaf && projected) {
+            const uint info = projected[u];
+            if ((info >> 16) != 65535 && (unknown.empty() ||
+                (unknown.size() == 1 && unknown.front() < d &&
+                 !(info & (1u << (path[unknown.front()] & 15)))))) {
+                size_t n = info >> 16;
+                for (uint p = head[u]; p != none; p = links[p].next)
+                    n += links[p].label == step.label && (unknown.empty() || links[p].to != path[unknown.front()]);
+                return n - step.boundNeighbors;
+            }
+        }
         auto list = rows.range(u, step.label);
         size_t count = list.size();
-        // A paired leaf has one same-label sibling outside the prefix.
-        auto unknown = std::span<const uint>(step.same).subspan(step.boundNeighbors);
         if (unknown.empty() && head[u] == none)
             return count - step.boundNeighbors;
+        // The last member of a paired group has an unbound sibling.
+        // Only a bound exclusion can remove a candidate here.
+        if (unknown.size() == 1 && unknown.front() < d && count <= 12) {
+            const uint excluded = path[unknown.front()];
+            for (uint w : list)
+                count -= w == excluded;
+            for (uint p = head[u]; p != none; p = links[p].next)
+                count += links[p].label == step.label && links[p].to != excluded;
+            return count - step.boundNeighbors;
+        }
+        // Reuse the exact size and membership of a hub under this
+        // frozen prefix, even when no exclusion has to be tested.
+        if (list.size() >= 16 && work >= 128 && list.size() <= 32768) {
+            auto &h = hubs[(u + 5 * step.label) % hubs.size()];
+            if (h.vertex != u || h.label != step.label)
+                inHub(u, u, step.label); // populate, unless the merged row is too large
+            if (h.vertex == u && h.label == step.label) {
+                size_t n = h.count - step.boundNeighbors;
+                for (uint k : unknown)
+                    if (k < d)
+                        n -= inHub(u, path[k], step.label);
+                return n;
+            }
+        }
         for (uint k : unknown)
             if (k < d)
                 count -= list.size() <= 12
@@ -1153,33 +1277,53 @@ struct Probe {
         return count - step.boundNeighbors;
     }
     size_t pairCount(const Step &x, const Step &y, size_t d) const {
-        const size_t nx = leaf(x, d);
-        if (!nx)
-            return 0;
         uint u = path[x.back.front().parent], v = path[y.back.front().parent];
-        if (u == v)
-            return std::min<uint64_t>(cap, uint64_t(nx) * (nx - 1));
-        const size_t ny = leaf(y, d);
-        if (!ny)
-            return 0;
-        if (nx > ny)
+        if (u == v) {
+            const size_t n = leaf(x, d);
+            return n ? std::min<uint64_t>(cap, uint64_t(n) * (n - 1)) : 0;
+        }
+        auto a = rows.range(u, x.label), b = rows.range(v, x.label);
+        if (a.size() > b.size()) {
             std::swap(u, v);
-        // Both candidate sets already exclude the bound path. The only
-        // forbidden pairs remaining are (w, w) from their intersection.
-        // Counts are bounded by the number of uint vertex IDs. Keep
-        // the full product until after subtracting overlaps.
-        uint64_t pairs = uint64_t(nx) * ny;
-        auto visit = [&](uint w) {
+            std::swap(a, b);
+        }
+        if (a.empty() && head[u] == none)
+            return 0;
+        auto allowed = [&](uint w) {
             for (uint k : x.same)
                 if (path[k] == w)
-                    return;
-            pairs -= has(v, w, 0, x.label);
+                    return false;
+            return true;
         };
-        for (uint w : rows.range(u, x.label))
-            visit(w);
-        for (uint p = head[u]; p != none; p = links[p].next)
-            if (links[p].label == x.label)
-                visit(links[p].to);
+        auto members = [&](auto list, uint z, auto fn) {
+            for (uint w : list)
+                if (allowed(w))
+                    fn(w);
+            for (uint p = head[z]; p != none; p = links[p].next)
+                if (links[p].label == x.label && allowed(links[p].to))
+                    fn(links[p].to);
+        };
+        // Each admissible smaller-side candidate contributes |B| minus
+        // its own membership in B. Resolve the second range only once.
+        if (b.size() <= 12) {
+            size_t nb = 0, na = 0, common = 0;
+            members(b, v, [&](uint) { ++nb; });
+            if (!nb)
+                return 0;
+            members(a, u, [&](uint w) {
+                ++na;
+                for (uint z : b)
+                    common += w == z;
+                for (uint p = head[v]; p != none; p = links[p].next)
+                    common += w == links[p].to;
+            });
+            return std::min<uint64_t>(cap, uint64_t(na) * nb - common);
+        }
+        size_t nb = leaf(v == path[y.back.front().parent] ? y : x, d);
+        if (!nb)
+            return 0;
+        uint64_t pairs = 0;
+        members(a, u, [&](uint w) { pairs += nb - has(v, w, 0, x.label); });
         return std::min<uint64_t>(cap, pairs);
     }
     // One private table per worker. A fresh anchor, orientation or
@@ -1205,11 +1349,15 @@ struct Probe {
     void factorLeaves(std::span<const Step> plan, size_t d) {
         const auto &last = plan.back();
         const size_t n = plan.size() - (last.paired ? 2 : 1);
+        if (!last.paired && d == n && !last.leafA) {
+            total += std::min(leaf(last, d), cap - total);
+            return;
+        }
         auto calc = [&] { return last.paired ? pairCount(plan[n], last, d) : leaf(last, d); };
         size_t factor;
         if (last.leafA && work >= 128) {
             const uint x = path[last.leafA], y = path[last.leafB];
-            // A truncated plan ends in exactly one such pair. Separate
+            // A truncated plan ends in one such leaf group. Separate
             // its cache tag from all ordinary suffix depths (at most 31).
             const auto id = plan.size() + 32;
             const size_t i = cacheSlot(x, y, id);
@@ -1288,10 +1436,11 @@ struct Probe {
         auto candidates = rows.range(path[pivot.parent], step.label);
         if (candidates.empty() && head[path[pivot.parent]] == none)
             return;
-        // With two parents and at most one following step there is
-        // no subtree donation here. Hold the second range once instead of
-        // resolving its offsets for every candidate of the first range.
-        if (step.back.size() == 2 && d + 2 >= plan.size() && rows.grouped() && !rows.edge_labels) {
+        // Reuse both ranges when closing a cycle. On masked plans keep
+        // the general scan for earlier steps so it can apply fits() and
+        // donate work. Descendants can always donate independently.
+        if (step.back.size() == 2 && (d + 2 >= plan.size() || !rows.masks) &&
+            rows.grouped() && !rows.edge_labels) {
             uint u = path[pivot.parent], v = path[step.back[1].parent];
             auto other = rows.range(v, step.label);
             if (other.empty() && head[v] == none)
@@ -1411,7 +1560,9 @@ struct Probe {
         if (d + 2 < plan.size() && candidates.size() >= 12) {
             const size_t start = work;
             while (candidates.size() >= 12) {
-                if (work - start >= (level ? 512u : 1024u)
+                // Demand enough work to pay for waking the local pool.
+                // Nested tasks can share smaller remaining ranges.
+                if (work - start >= (level ? 1024u : 4096u)
                     && pool && pool->available.load(std::memory_order_relaxed)
                     && donate(plan, d, pivot, candidates)) {
                     if (total >= cap)
@@ -1443,11 +1594,16 @@ struct Probe {
 
     size_t browse(Branches &job) {
         size_t taken = 0;
+        // Amortize atomic claims for wide frontiers, but let helpers
+        // compete for individual branches as the range drains.
+        const size_t wide = 128;
         while (total < cap) {
-            const size_t i = job.next.fetch_add(1, std::memory_order_relaxed);
+            const size_t batch = job.candidates.size() >= wide &&
+                job.next.load(std::memory_order_relaxed) + 64 < job.candidates.size() ? 4 : 1;
+            const size_t i = job.next.fetch_add(batch, std::memory_order_relaxed);
             if (i >= job.candidates.size())
                 break;
-            auto part = job.candidates.subspan(i, 1);
+            auto part = job.candidates.subspan(i, std::min(batch, job.candidates.size() - i));
             if (job.plan[job.depth].simple)
                 scan<true>(job.plan, job.depth, job.pivot, part, none);
             else
@@ -1938,6 +2094,10 @@ void InterExecutor::SafeUpdates(size_t& edges, size_t& changed, size_t& positive
             }
         };
         Domains domains(delta.nodes);
+        LeafIndex index;
+        // Amortize per-node setup over at least two full seed bands.
+        if (indexed && !rows.masks && selected.size() >= 16384)
+            index.prepare(plans, rows, domains.ids.size());
         // On wide teams, overlap adjacency reservations with seed construction.
         // The other workers only touch immutable links and shared seed tables.
 #pragma omp parallel num_threads(threads)
@@ -1945,6 +2105,10 @@ void InterExecutor::SafeUpdates(size_t& edges, size_t& changed, size_t& positive
             const size_t tid = omp_get_thread_num();
             const size_t team = omp_get_num_threads();
             const size_t writers = delta.seeds.empty() || team < 24 ? team : team / 2;
+            if (index.enabled && team == delta.nodes.size())
+                index.populate(rows, domains, delta.nodes, tid);
+            else if (!tid && index.enabled)
+                index.copies.clear(); // never publish a partial replica
             if (tid < writers) {
                 for (size_t k = tid; k < rows.blocks.size(); k += writers) {
                     if (team == writers)
@@ -2079,6 +2243,8 @@ void InterExecutor::SafeUpdates(size_t& edges, size_t& changed, size_t& positive
             const size_t home = domains.index(currentNode());
             Probe worker{rows, plans, gf->max_num_results_, routes, delta, heads + tid * pitch};
             worker.home = home;
+            if (!index.copies.empty())
+                worker.projected = index.copies[home].get();
             worker.pool = &domains.pools[localStealing ? home : 0];
             worker.dispatch = &dispatch;
             worker.tails = tails.empty() ? nullptr : tails.data();
@@ -2313,6 +2479,7 @@ void InterExecutor::SafeUpdates(size_t& edges, size_t& changed, size_t& positive
                   << " relayed=" << helpers.relayed << " max_level=" << helpers.maxLevel
                   << " remote_candidates=" << helpers.remoteCandidates << " remote_borrows=" << helpers.remoteBorrows
                   << " domains=" << domains.ids.size()
+                  << " replica_bytes=" << index.copies.size() * rows.vertices * sizeof(uint)
                   << " remote_loads=" << std::accumulate(remoteJobs.begin(), remoteJobs.end(), size_t{0})
                   << " writers=" << writers << std::setprecision(10)
                   << " search=" << search_ms << " write=" << match_ms - search_ms
