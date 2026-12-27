@@ -584,8 +584,9 @@ struct Delta {
     Delta(size_t vertices, size_t n) : links(new Link[2 * n]), scratch(new uint[vertices]) {}
 
     std::vector<unsigned> nodes;
+    template<class Index>
     void build(const std::vector<InsertUnit> &stream, const std::vector<uint> &labels, size_t threads,
-               std::vector<uint> &selected, Rows &rows, const std::vector<std::vector<uint>> &adj) {
+               std::vector<uint> &selected, Rows &rows, const std::vector<std::vector<uint>> &adj, Index &index) {
         // A small subset of workers scans the filtered edges in input order.
         // Each owns disjoint blocks of rows. Test duplicates at the smaller
         // endpoint so opposite directions always use the same row.
@@ -599,10 +600,15 @@ struct Delta {
             nodes[tid] = currentNode();
             if (!tid)
                 active = omp_get_num_threads();
+            if (index.requested) {
+#pragma omp barrier
+#pragma omp single
+                { index.allocate(rows, nodes, active); }
+            }
             // Stripe whole row blocks to balance hot low-numbered vertices.
             // Each owner scans the same stream, so bound the number of scans.
             const auto owners = std::bit_floor(static_cast<unsigned>(
-                std::clamp(omp_get_num_threads() / 4, 1, 8)));
+                std::clamp(omp_get_num_threads() / 4, 1, 4)));
             if (tid < owners) {
                 for (size_t k = tid; k < rows.blocks.size(); k += owners)
                     std::fill(scratch.get() + k * Rows::span,
@@ -652,8 +658,10 @@ struct Delta {
                 }
             }
 #pragma omp for schedule(dynamic, 1)
-            for (size_t k = 0; k < rows.blocks.size(); ++k)
+            for (size_t k = 0; k < rows.blocks.size(); ++k) {
                 rows.buildBlock(k, adj);
+                index.finishBlock(rows, k, nodes[tid]);
+            }
         }
         // Only rebuild if a repeated pair was found. The first occurrence wins in either direction.
         nodes.resize(active);
@@ -791,7 +799,10 @@ void prepareSuffixes(Plan &plan, bool noMasks, bool packThree) {
                     if (k >= 2 && k < d)
                         mask |= 1u << k;
             }
-            if (std::popcount(mask) <= 2 && d > 2u + std::popcount(mask)) {
+            // A single leaf with no unknown exclusion is cheaper to
+            // count directly than to probe the memo table.
+            if ((last.paired || last.same.size() > last.boundNeighbors) &&
+                std::popcount(mask) <= 2 && d > 2u + std::popcount(mask)) {
                 last.leafA = mask ? std::countr_zero(mask) : 1;
                 last.leafB = mask ? 31 - std::countl_zero(mask) : 1;
             }
@@ -940,6 +951,7 @@ struct Branches {
     size_t ownerNode;
     alignas(64) std::atomic<size_t> next{0};
     size_t helpers = 0, sum = 0, stolen = 0;
+    size_t grain = 1, fanout = 1;
     std::condition_variable joined{};
 };
 
@@ -1000,11 +1012,13 @@ struct Domains {
 struct LeafIndex {
     std::array<uint, 16> hot{};
     std::vector<std::unique_ptr<uint[]>> copies;
-    bool enabled = false;
+    bool requested = false;
+    std::vector<unsigned> ids;
+    std::vector<const uint *> sources;
 
-    void prepare(std::vector<Plan> &plans, const Rows &rows, size_t nodes) {
+    void prepare(std::vector<Plan> &plans, const Rows &rows) {
         // Bound the optional allocation to 8 MiB per node and 32 MiB total.
-        if (!rows.vertices || rows.vertices > (1u << 21) || nodes > (1u << 23) / rows.vertices)
+        if (!rows.vertices || rows.vertices > (1u << 21))
             return;
         unsigned freq[16][16]{};
         unsigned peak = 0, deep = 0;
@@ -1040,7 +1054,17 @@ struct LeafIndex {
         for (uint l = 0; l < hot.size(); ++l)
             if (freq[l][hot[l]] < 2)
                 hot[l] = Delta::none;
-        copies.resize(nodes);
+        requested = true;
+    }
+
+    // Run once, after the team has reported its actual NUMA nodes.
+    void allocate(const Rows &rows, std::vector<unsigned> nodes, size_t active) {
+        nodes.resize(active);
+        ids = Domains::uniqueNodes(std::move(nodes));
+        if (ids.size() > (1u << 23) / rows.vertices)
+            return;
+        copies.resize(ids.size());
+        sources.resize(rows.blocks.size());
         for (auto &ptr : copies) {
             ptr.reset(new (std::nothrow) uint[rows.vertices]);
             if (!ptr) {
@@ -1048,18 +1072,18 @@ struct LeafIndex {
                 return;
             }
         }
-        enabled = true;
     }
 
-    // Bound workers first-touch disjoint slices of their node's replica.
-    void populate(const Rows &rows, const Domains &domains,
-                  const std::vector<unsigned> &nodes, size_t tid) {
-        const auto id = nodes[tid];
-        auto *dst = copies[domains.index(id)].get();
-        const size_t rank = std::count(nodes.begin(), nodes.begin() + tid, id);
-        const size_t n = std::count(nodes.begin(), nodes.end(), id);
-        const auto end = rows.vertices * (rank + 1) / n;
-        for (size_t v = rows.vertices * rank / n; v < end; ++v) {
+    // Each block has one packing worker. Fill its local replica directly
+    // while the packed offsets and targets are hot. No staging allocation.
+    void finishBlock(const Rows &rows, size_t k, unsigned node) {
+        if (copies.empty())
+            return;
+        const size_t end = std::min(rows.vertices, (k + 1) * Rows::span);
+        auto *dst = copies[std::find(ids.begin(), ids.end(), node) - ids.begin()].get();
+        sources[k] = dst;
+        for (size_t v = k * Rows::span; v < end; ++v) {
+            dst[v] = 0;
             // Sparse vertex IDs leave NOT_EXIST holes in the label array.
             const uint parent = rows.data.vlabels_[v];
             if (parent >= hot.size())
@@ -1074,6 +1098,23 @@ struct LeafIndex {
             for (uint w : list)
                 bits |= 1u << (w & 15);
             dst[v] = bits | (std::min<size_t>(65535, list.size()) << 16);
+        }
+    }
+
+    // The Delta build barrier publishes a complete source for every
+    // block. Each local worker pulls only blocks built on other nodes.
+    void populate(const Rows &rows, const Domains &domains,
+                  const std::vector<unsigned> &nodes, size_t tid) {
+        const auto id = nodes[tid];
+        auto *dst = copies[domains.index(id)].get();
+        const size_t rank = std::count(nodes.begin(), nodes.begin() + tid, id);
+        const size_t n = std::count(nodes.begin(), nodes.end(), id);
+        for (size_t k = rank; k < sources.size(); k += n) {
+            if (sources[k] == dst)
+                continue;
+            const size_t start = k * Rows::span;
+            const size_t count = std::min(Rows::span, rows.vertices - start);
+            std::copy_n(sources[k] + start, count, dst + start);
         }
     }
 };
@@ -1247,9 +1288,20 @@ struct Probe {
                 count += links[p].label == step.label && links[p].to != excluded;
             return count - step.boundNeighbors;
         }
+        // Bound path vertices are distinct, so each candidate can be
+        // excluded at most once. Do not inspect a still-unbound sibling.
+        if (unknown.size() == 2 && unknown[0] < d && unknown[1] < d && count <= 12) {
+            const uint x = path[unknown[0]], y = path[unknown[1]];
+            for (uint w : list)
+                count -= (w == x) | (w == y);
+            for (uint p = head[u]; p != none; p = links[p].next)
+                count += links[p].label == step.label && links[p].to != x && links[p].to != y;
+            return count - step.boundNeighbors;
+        }
+        // Avoid constructing hash tables on medium rows just to count.
         // Reuse the exact size and membership of a hub under this
         // frozen prefix, even when no exclusion has to be tested.
-        if (list.size() >= 16 && work >= 128 && list.size() <= 32768) {
+        if (list.size() >= 64 && work >= 128 && list.size() <= 32768) {
             auto &h = hubs[(u + 5 * step.label) % hubs.size()];
             if (h.vertex != u || h.label != step.label)
                 inHub(u, u, step.label); // populate, unless the merged row is too large
@@ -1429,6 +1481,34 @@ struct Probe {
             const uint u = path[pivot.parent];
             auto candidates = rows.range(u, step.label);
             work += 1 + candidates.size();
+            // When every excluded leaf is already a required neighbour,
+            // the remaining count needs only degrees and visible links.
+            const auto &child = plan.back();
+            if (step.finish && child.boundNeighbors == child.same.size() &&
+                child.back.front().parent == d && child.label < rows.stride - 1) {
+                auto add = [&](uint v) {
+                    for (uint k : step.same)
+                        if (path[k] == v)
+                            return;
+                    const auto off = rows.offsets + rows.stride * v + child.label;
+                    size_t count = off[1] - off[0];
+                    for (uint p = head[v]; p != none; p = links[p].next)
+                        count += links[p].label == child.label;
+                    total += std::min(cap - total, count - child.boundNeighbors);
+                };
+                for (uint v : candidates) {
+                    add(v);
+                    if (total >= cap)
+                        return;
+                }
+                for (uint p = head[u]; p != none; p = links[p].next) {
+                    if (links[p].label == step.label)
+                        add(links[p].to);
+                    if (total >= cap)
+                        return;
+                }
+                return;
+            }
             scan<true>(plan, d, pivot, candidates, head[u]);
             return;
         }
@@ -1558,13 +1638,14 @@ struct Probe {
         // Sample work below this prefix in batches. Leave cheap nodes
         // serial and keep incremental links exclusively on the owner.
         if (d + 2 < plan.size() && candidates.size() >= 12) {
-            const size_t start = work;
+            const size_t start = work, width = candidates.size();
             while (candidates.size() >= 12) {
-                // Demand enough work to pay for waking the local pool.
-                // Nested tasks can share smaller remaining ranges.
-                if (work - start >= (level ? 1024u : 4096u)
-                    && pool && pool->available.load(std::memory_order_relaxed)
-                    && donate(plan, d, pivot, candidates)) {
+                // Extrapolate only after a full sample, and only when a
+                // helper is waiting. Keep small residuals on the owner.
+                const size_t spent = work - start;
+                if (spent >= (level ? 256u : 512u) &&
+                    pool && pool->available.load(std::memory_order_relaxed) &&
+                    donate(plan, d, pivot, candidates, spent, width - candidates.size())) {
                     if (total >= cap)
                         return;
                     candidates = {};
@@ -1594,12 +1675,13 @@ struct Probe {
 
     size_t browse(Branches &job) {
         size_t taken = 0;
-        // Amortize atomic claims for wide frontiers, but let helpers
-        // compete for individual branches as the range drains.
-        const size_t wide = 128;
+        // Use progressively finer claims as the exposed range drains.
         while (total < cap) {
-            const size_t batch = job.candidates.size() >= wide &&
-                job.next.load(std::memory_order_relaxed) + 64 < job.candidates.size() ? 4 : 1;
+            const size_t next = job.next.load(std::memory_order_relaxed);
+            if (next >= job.candidates.size())
+                break;
+            const size_t left = job.candidates.size() - next;
+            const size_t batch = left > 2 * job.grain * job.fanout ? job.grain : 1;
             const size_t i = job.next.fetch_add(batch, std::memory_order_relaxed);
             if (i >= job.candidates.size())
                 break;
@@ -1614,12 +1696,21 @@ struct Probe {
     }
 
     bool donate(std::span<const Step> plan, size_t d, Required pivot,
-                std::span<const uint> candidates) {
+                std::span<const uint> candidates, size_t spent, size_t sampled) {
+        // Costs are DFS work units per visited sibling. Division keeps
+        // the residual-work test bounded even on very wide frontiers.
+        const size_t cost = std::max<size_t>(1, spent / sampled);
+        if (cost <= (level ? 1023u : 4095u) / candidates.size())
+            return false;
         auto &p = *pool;
         std::unique_lock guard(p.lock, std::try_to_lock);
         if (!guard || !p.idle || p.offer)
             return false;
         Branches job{plan, d, level + 1, pivot, candidates, path, tail, head, home};
+        // Snapshot under the lock. Later changes in idle count affect
+        // only load balance, never which candidates belong to this job.
+        job.fanout = 1 + p.idle;
+        job.grain = std::clamp<size_t>(512 / cost, 1, 8);
         p.offer = &job;
         p.available.store(false, std::memory_order_relaxed);
         ++p.splits;
@@ -2046,10 +2137,15 @@ void InterExecutor::SafeUpdates(size_t& edges, size_t& changed, size_t& positive
             auto p = candidates.get() + k * batch;
             selected.insert(selected.end(), p, p + sizes[k]);
         }
-        constexpr size_t grain = 16;
+        // Leave more independently claimable prefixes on wide teams.
+        // Prefix repair and band alignment both use this same unit.
+        const size_t grain = threads >= 24 ? 8 : 16;
 
         Delta delta(rows.vertices, selected.size());
-        delta.build(stream, data_graph_.vlabels_, threads, selected, rows, data_graph_.neighbors_);
+        LeafIndex index;
+        if (indexed && !rows.masks && selected.size() >= 16384)
+            index.prepare(plans, rows);
+        delta.build(stream, data_graph_.vlabels_, threads, selected, rows, data_graph_.neighbors_, index);
         // Bound shared storage to at most eight head arrays. Give each partition
         // several workers and keep the start aligned to the queue grain.
         const size_t parts = std::clamp<size_t>(threads / 4, 1, 8);
@@ -2094,10 +2190,7 @@ void InterExecutor::SafeUpdates(size_t& edges, size_t& changed, size_t& positive
             }
         };
         Domains domains(delta.nodes);
-        LeafIndex index;
-        // Amortize per-node setup over at least two full seed bands.
-        if (indexed && !rows.masks && selected.size() >= 16384)
-            index.prepare(plans, rows, domains.ids.size());
+        const bool replicate = index.copies.size() > 1;
         // On wide teams, overlap adjacency reservations with seed construction.
         // The other workers only touch immutable links and shared seed tables.
 #pragma omp parallel num_threads(threads)
@@ -2105,9 +2198,9 @@ void InterExecutor::SafeUpdates(size_t& edges, size_t& changed, size_t& positive
             const size_t tid = omp_get_thread_num();
             const size_t team = omp_get_num_threads();
             const size_t writers = delta.seeds.empty() || team < 24 ? team : team / 2;
-            if (index.enabled && team == delta.nodes.size())
+            if (replicate && team == delta.nodes.size())
                 index.populate(rows, domains, delta.nodes, tid);
-            else if (!tid && index.enabled)
+            else if (!tid && replicate)
                 index.copies.clear(); // never publish a partial replica
             if (tid < writers) {
                 for (size_t k = tid; k < rows.blocks.size(); k += writers) {
