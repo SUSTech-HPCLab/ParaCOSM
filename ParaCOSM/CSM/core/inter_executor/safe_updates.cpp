@@ -573,7 +573,9 @@ struct Delta {
     };
     std::unique_ptr<Link[]> links;
     std::unique_ptr<uint[]> scratch;
-    std::vector<std::unique_ptr<uint[]>> seeds;
+    // Keep all immutable boundary snapshots in a single contiguous arena.
+    std::unique_ptr<uint[]> snapshots;
+    std::vector<uint *> seeds;
     // Links are stored in pairs, in stream order. Walk each row backwards
     // during initialization only, recording the incoming list head
     // at each partition boundary. Searches only follow published heads.
@@ -2280,8 +2282,20 @@ void InterExecutor::SafeUpdates(size_t& edges, size_t& changed, size_t& positive
         const size_t parts = std::clamp<size_t>(threads / 4, 1, 8);
         const size_t band =
             std::max<size_t>(8192, ((selected.size() + parts * grain - 1) / (parts * grain)) * grain);
-        for (size_t i = band; i < selected.size(); i += band)
-            delta.seeds.emplace_back(new uint[rows.vertices]);
+        // A few small snapshots do not amortize a parallel first-touch
+        // pass. Share the same storage layout, but leave those on normal pages.
+        const bool preTouch = selected.size() > 4 * band &&
+                              rows.vertices >= (1u << 20) / 4;
+        if (selected.size() > band) {
+            const size_t n = (selected.size() - 1) / band;
+            if (rows.vertices > std::numeric_limits<size_t>::max() / sizeof(uint) / n)
+                throw std::length_error("partition heads");
+            delta.snapshots.reset(new uint[n * rows.vertices]);
+            if (preTouch)
+                largePages(delta.snapshots.get(), n * rows.vertices);
+            for (size_t k = 0; k < n; ++k)
+                delta.seeds.push_back(delta.snapshots.get() + k * rows.vertices);
+        }
         std::unique_ptr<size_t[]> counts(new size_t[selected.size()]);
         // One allocation, disjoint first-touch slices. No worker needs to
         // initialize its slice until it acquires its first nonempty partition.
@@ -2327,6 +2341,13 @@ void InterExecutor::SafeUpdates(size_t& edges, size_t& changed, size_t& positive
             const size_t tid = omp_get_thread_num();
             const size_t team = omp_get_num_threads();
             const size_t writers = delta.seeds.empty() || team < 24 ? team : team / 2;
+            // Fault in each large page once before different workers
+            // populate the rows that fall within the same page.
+            if (preTouch) {
+#pragma omp for schedule(static, 1)
+                for (size_t j = 0; j < rows.vertices * delta.seeds.size(); j += huge)
+                    delta.snapshots[j] = 0;
+            }
             if (replicate && team == delta.nodes.size())
                 index.populate(rows, domains, delta.nodes, tid);
             else if (!tid && replicate)
@@ -2565,10 +2586,10 @@ void InterExecutor::SafeUpdates(size_t& edges, size_t& changed, size_t& positive
                         if (!lane)
                             std::fill_n(worker.head, rows.vertices, Delta::none);
                         else
-                            std::copy_n(delta.seeds[lane - 1].get(), rows.vertices, worker.head);
+                            std::copy_n(delta.seeds[lane - 1], rows.vertices, worker.head);
                         cursor = start;
                     } else {
-                        const auto *endHeads = lane + 1 == bands ? delta.scratch.get() : delta.seeds[lane].get();
+                        const auto *endHeads = lane + 1 == bands ? delta.scratch.get() : delta.seeds[lane];
                         std::copy_n(endHeads, rows.vertices, worker.head);
                         cursor = past;
                     }
