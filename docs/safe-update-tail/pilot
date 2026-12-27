@@ -1,0 +1,19 @@
+#!/bin/bash
+set -euo pipefail
+dst=$1;shift
+mkdir -p "$dst"
+pids=()
+for n in 0 2 4 6; do (
+case $n in
+0) qs='8v/Q_33 8v/Q_1 8v/Q_28';;
+2) qs='7v/Q_2 8v/Q_8 8v/Q_50';;
+4) qs='8v/Q_19 8v/Q_58 8v/Q_27';;
+6) qs='8v/Q_4 8v/Q_24 8v/Q_43';;
+esac
+for q in $qs; do for t in ${TS:-32 16}; do for exe in "$@";do
+ f="$dst/${q//\//}-$t-$exe.log"
+ ./bench "$exe" "az/$q" "$t" safe_parallel "$n" >"$f" 2>&1
+ grep -q 'Parallel applied' "$f"
+done;done;done
+)&pids+=($!);done
+for p in "${pids[@]}";do wait "$p";done

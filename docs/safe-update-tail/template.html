@@ -1,0 +1,162 @@
+<!doctype html><html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Amazon · Safe Update 线程扩展</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#f4f6fa;color:#172641;font:15px/1.6 -apple-system,BlinkMacSystemFont,"PingFang SC",sans-serif}main{max-width:1160px;padding:30px 24px 70px;margin:auto}h1{margin:2px 0;font-size:32px;letter-spacing:-.8px}h2{font-size:18px;margin:0 0 8px}header span{color:#0a756d;letter-spacing:1.8px;font:600 13px monospace}p{margin:6px 0;color:#445976}.card,article{background:white;border:1px solid #dfe5ee;border-radius:13px;padding:18px 22px;margin-top:14px}section{display:grid;gap:12px;grid-template-columns:repeat(4,1fr)}.card small{color:#586c87}.card strong{display:block;font-size:29px;line-height:1.4;font-variant-numeric:tabular-nums}nav,label,.flex{display:flex;align-items:center;gap:10px;flex-wrap:wrap}nav{margin:20px 0 0}.flex{justify-content:space-between}select,input,button{border:1px solid #ced7e5;border-radius:6px;padding:7px 10px;font:inherit;color:inherit;background:white}button,select{cursor:pointer}input{max-width:140px}table{white-space:nowrap;border-collapse:collapse;width:100%;font:14px/1.5 -apple-system,BlinkMacSystemFont,sans-serif;font-variant-numeric:tabular-nums}td,th{text-align:right;padding:9px 11px;border-bottom:1px solid #e9eef5}td:first-child,th:first-child{text-align:left}th{position:sticky;top:0;background:#eff3f8;color:#405570;cursor:pointer;font-weight:600}tr:hover,tr.active{background:#e2f4f0}svg{display:block;width:100%;min-width:660px;margin-top:10px;overflow:visible}svg text{fill:#4a607a;font:13px -apple-system,sans-serif}circle{stroke:#fff;stroke-width:1.3px;opacity:.83;cursor:pointer}circle.active,circle:hover{stroke:#172641;stroke-width:2;opacity:1;r:7px}.scroll{overflow:auto;max-height:580px;margin-top:12px}.mono{font:13px/1.7 monospace}.note{padding:10px 14px;background:#f0f6fb;border-radius:6px;font-size:14px;min-height:44px}#legend span{font-size:13px;margin-right:12px}#long{border-left:4px solid #b57136}small{font-size:13px;color:#586c87}#list{margin-top:20px}.chart{overflow:auto}.dim{color:#71839b}@media(max-width:800px){section{grid-template-columns:1fr 1fr}main{padding:15px 10px}article,.card{padding:12px}.card strong{font-size:23px}}
+.breakdown{display:grid;grid-template-columns:1fr 1fr;gap:24px;margin-top:12px}.stage{border-top:1px solid #dfe5ee;padding:12px 0}.bar{width:100%;height:7px;background:#eef2f7;margin:5px auto 9px;border-radius:4px;overflow:hidden}.bar span{display:block;height:100%;border-radius:4px}.stage b,.stage span{font-variant-numeric:tabular-nums}.barlabel{display:flex;justify-content:space-between;color:#445976;font-size:14px}@media(max-width:640px){.breakdown{grid-template-columns:1fr}}
+
+#query{display:grid;grid-template-columns:minmax(230px,40%) 1fr;align-items:center;gap:24px}#query[hidden]{display:none}
+#map{min-width:0;margin:0;max-height:245px}#map text{font:600 14px monospace;fill:white}
+#query table{font-size:14px}#query td,#query th{padding:7px 9px}#query th{position:static;cursor:default}
+@media(max-width:770px){#query{display:block}#map{max-height:204px}#query table{font-size:13px}#query td,#query th{padding:5px}}
+#example{margin:14px auto}#example b{display:inline-block;width:2.65%;margin-right:.44%;height:13px;background:#ebeff5;border-radius:2px}#example b.owner{background:#263654}#example b.helper{background:#167a70}
+#ablations td{font-variant-numeric:tabular-nums}
+</style>
+<main><header><span>PARACOSM / SAFE UPDATE</span><h1>Amazon 查询图的 NUMA 本地索引与搜索尾部</h1>
+<p>固定 244,341 条插入 · Xeon Platinum 8160 · 16 和 32 个物理核 · OpenMP safe_parallel</p></header>
+<nav><label>样本<select id="sample"><option value="0">8v 原始 100 个文件</option><option value="1">8v 去重 72 个查询</option><option value="2" selected>100 个不同查询 · 固定样本 A</option><option value="3">100 个不同查询 · 含 Q_52</option><option value="4">历史回退的 8 项</option><option value="5">固定短查询 28 项</option><option value="6">无叶多环 19 项</option><option value="7">上版 16T 低于 100 ms 的 59 项</option><option value="8">重点查询 8v/Q_33、7v/Q_2、8v/Q_19、8v/Q_4</option></select></label>
+<label>指标<select id="metric"><option value="scale">增量匹配 · 16 → 32 线程</option><option value="scale_span">完整写回 · 16 → 32 线程</option><option value="scale_search">搜索 · 16 → 32 线程</option><option value="scale_pipeline">搜索和写回合计 · 16 → 32 线程</option><option value="gain32">上版 → 新版 · 32 线程</option><option value="gain16">上版 → 新版 · 16 线程</option><option value="search_gain32">搜索 · 上版 → 新版 · 32 线程</option><option value="search_gain16">搜索 · 上版 → 新版 · 16 线程</option><option value="init_gain32">初始化 · 上版 → 新版 · 32 线程</option><option value="init_gain16">初始化 · 上版 → 新版 · 16 线程</option></select></label>
+<label>结构<select id="kind"><option value="">全部</option><option value="tree">树</option><option value="cycle">简单环</option><option value="unicyclic">带分支的单环</option><option value="multi">多环</option></select></label></nav>
+<section><div class="card"><small>查询数</small><strong id="count"></strong></div><div class="card"><small id="target"></small><strong id="wins"></strong></div>
+<div class="card"><small>加速比的几何平均</small><strong id="geo"></strong></div><div class="card"><small>总耗时之比</small><strong id="total"></strong></div></section>
+<article><div class="flex"><h2 id="title"></h2><div id="legend"></div></div><p id="caption"></p>
+<div class="chart"><svg id="plot" viewBox="0 0 1040 355" aria-label="查询耗时和加速比"></svg></div><div class="note" id="info"></div></article>
+<article id="query"><svg id="map" viewBox="0 0 388 232" role="img" aria-label="查询拓扑"></svg>
+<div style="overflow:auto"><h2 id="queryName"></h2><p id="graphFacts"></p>
+<table><thead><tr><th>阶段 · ms</th><th>上版 16T</th><th>新版 16T</th><th>上版 32T</th><th>新版 32T</th></tr></thead><tbody id="timings"></tbody></table>
+<small>拆分次数只计确有其他线程领取分支的批次。顶点数字为编号，颜色表示顶点标签。将鼠标移到散点或表格行可切换查询。</small></div></article>
+<article>
+<div class="flex"><h2>分项实验 · 搜索时间</h2><label>对照查询<select id="choose"></select></label></div>
+<p>四种构建交替运行，单元格为三轮中位数。两项加速分别用关闭对应优化后的搜索用时除以最终版本用时。未分配副本时不计算复制收益。</p>
+<div style="overflow:auto"><table><thead><tr><th>线程</th><th>旧版 ms</th><th>原调度 ms</th><th>关闭索引 ms</th><th>新版 ms</th><th>调度加速</th><th>索引加速</th></tr></thead><tbody id="ablations"></tbody></table></div><p id="remote"></p>
+</article>
+<article><div class="flex"><h2>各阶段累计耗时</h2><label>查看<select id="phase"><option value="32">32 线程</option><option value="16">16 线程</option></select></label></div>
+<p>逐图取三轮中位数再相加。完整写回可能与搜索重叠，搜索后等待仅包含搜索结束后到并行区收尾的时间。每组横条使用独立刻度。</p><div id="bars" class="breakdown"></div></article>
+<article><h2>各线程结束自主搜索的时间差</h2>
+<p>另一次 32 线程诊断，每张图按完成时间排序。绿色横条为中位数到最后一个线程的间隔，右端为进入辅助和写图阶段的最晚时间。线程在此后仍可能协助其他搜索。各查询使用独立刻度。</p>
+<div id="samples" class="breakdown"></div>
+<p>下表是另八轮的 32 线程诊断。每轮计算最晚线程与中位线程的时间差，再取八轮中位数。胜场按新版差距更小统计。</p>
+<div style="overflow:auto"><table><thead><tr><th>查询</th><th>上版差距 ms</th><th>新版差距 ms</th><th>差距变小轮数</th><th>最晚结束 ms · 上版 → 新版</th></tr></thead><tbody id="repeats"></tbody></table></div></article>
+<article><h2>实际使用本地索引的查询 · 32 线程</h2><p id="howmany"></p>
+<p>按开启复制后减少的增量匹配时间排序。每项来自三轮独立对照。页面归属来自单独诊断的地址样本，不能换算成硬件远程 DRAM 请求。</p>
+<div style="overflow:auto;max-height:350px"><table><thead><tr><th>查询</th><th>初始化增加 ms</th><th>搜索减少 ms</th><th>增量减少 ms</th><th>索引直接解决</th><th>本地页样本</th></tr></thead><tbody id="indexRows"></tbody></table></div></article>
+<article><h2>只改变索引的读取位置 · 32 线程</h2>
+<p>两组都建两份相同索引。共享组两个插槽读同一份，本地组各读一份。每张图交替运行六轮，表中列出搜索中位数和本地组胜场。</p>
+<div style="overflow:auto"><table><thead><tr><th>查询</th><th>共享 ms</th><th>本地 ms</th><th>本地加速</th><th>本地胜场</th></tr></thead><tbody id="routes"></tbody></table></div></article>
+<article><h2>重点查询 · 八轮独立复测</h2>
+<p>每轮新旧版本先后运行，新版搜索时间更短计一胜。变化取各轮相对差值的中位数，负值表示耗时减少。这批数据独立于主图。</p>
+<div style="overflow:auto"><table><thead><tr><th>查询</th><th>线程</th><th>上版搜索 ms</th><th>新版搜索 ms</th><th>搜索变化</th><th>搜索胜场</th><th>增量变化</th></tr></thead><tbody id="pairs"></tbody></table></div></article>
+<article id="list"><div class="flex"><h2>逐图结果</h2><label>查找<input placeholder="如 8v/Q_24" id="filter"><button id="reset">重置排序</button></label></div>
+<p>点击列名排序，左右滑动可查看阶段耗时。耗时单位为 ms。胜场为同轮号下新版 32 线程更快的次数。嵌套批次统计第二层及更深的有效拆分。助手再分只统计辅助线程向其他线程再次分出工作的批次。最深层取每轮最大深度的中位数。</p>
+<div class="scroll"><table><thead id="cols"></thead><tbody id="rows"></tbody></table></div></article>
+<p><small>新版取每档三轮中位数。旧版使用上一轮同机记录，每档同样运行三轮。增量匹配包含初始化、搜索、写图和提交等，不含加载数据。原始 100 个文件中有 28 个重复。跨尺寸两组均为标签同构去重后的查询，固定样本 A 选取 71 个 8v、15 个 6v、14 个 7v，另一组用 8v/Q_52 替换 6v/Q_15。固定短查询 28 项和历史回退 8 项沿用此前的样本清单。无叶多环按最小度至少为 2、边数大于顶点数筛选。</small></p></main>
+<script>
+const data=/*RESULTS*/;
+const main=data.slice(0,100),unique=main.filter(r=>r.id===r.representative),mixed=unique.filter(r=>r.id!=='52').concat(data.slice(100));
+const sets=[main,unique,mixed,unique.concat(data.slice(100,128)),mixed.filter(r=>+r.focus8),mixed.filter(r=>+r.short28),mixed.filter(r=>r.shape==='multi'&&+r.min_degree>=2),mixed.filter(r=>+r.old_ms16<100),mixed.filter(r=>[33,104,19,4].includes(+r.id))];
+const $=id=>document.getElementById(id),names={tree:'树',cycle:'简单环',unicyclic:'带分支的单环',multi:'多环'},colors={tree:'#167a70',cycle:'#df852b',unicyclic:'#336ac8',multi:'#8651bc'};
+const cols={name:'查询',shape:'结构',ms16:'新版 16T',ms32:'新版 32T',speedup:'16→32',wins:'胜场',remote_loads32:'跨节点链头加载 32T',head_loads32:'链头总加载 32T',nested16:'嵌套批次 16T',nested32:'嵌套批次 32T',relayed16:'助手再分 16T',relayed32:'助手再分 32T',max_level16:'最深层 16T',max_level32:'最深层 32T',shared16:'有效拆分 16T',shared32:'有效拆分 32T',stolen16:'分出候选 16T',stolen32:'分出候选 32T',span_ms16:'完整写回 16T',span_ms32:'完整写回 32T',overlap16:'重叠 16T',overlap32:'重叠 32T',old_ms16:'旧版 16T',old_ms32:'旧版 32T',gain32:'32T 优化倍数',gain16:'16T 优化倍数',init16:'初始化 16T',init32:'初始化 32T',old_init16:'旧初始化 16T',old_init32:'旧初始化 32T',search16:'搜索 16T',search32:'搜索 32T',old_search16:'旧搜索 16T',old_search32:'旧搜索 32T',write16:'搜索后等待 16T',write32:'搜索后等待 32T',pipeline16:'搜索和写回 16T',pipeline32:'搜索和写回 32T',positive:'匹配数',duplicate:'同图编号'};
+const num=(v,d=2)=>Number(v).toLocaleString('en-US',{minimumFractionDigits:d,maximumFractionDigits:d});
+const ratio=(v)=>num(v,3)+'×';
+const show=(r,k)=>k==='name'?r.path.slice(3):k==='shape'?names[r.shape]:k==='duplicate'?(r.id===r.representative?'—':'Q_'+r.representative):k==='edges'?r.edges:/^(head_loads|remote_loads|shared|stolen|nested|relayed|max_level)/.test(k)?num(r[k],0):k==='positive'?(r[k]?BigInt(r[k]).toLocaleString('en-US'):'—'):r.paired==='False'?'—':(k==='speedup'||k.startsWith('gain'))?ratio(r[k]):k==='wins'?r.wins+'/3':num(r[k]);
+let values=[],sort='speedup',dir=1;
+const topology=/*SHAPES*/;
+const samples=/*SAMPLES*/;
+const replicas=/*INDEX*/,placement=/*TOUCH*/;
+const change=(r,k)=>r['nocopy_'+k]-r['new_'+k];
+const prop=(a,b)=>+b?num(100*a/b,1)+'%':'—';
+$('howmany').textContent=replicas.length+' / 100 张图启用索引。关闭索引耗时减去开启索引耗时合计为 '+num(replicas.reduce((a,r)=>a+change(r,'ms'),0))+' ms。';
+$('indexRows').innerHTML=replicas.sort((a,b)=>change(b,'ms')-change(a,'ms')).map(r=>{
+ const p=placement.find(x=>x.query===r.query);
+ return '<tr><td>'+r.query+'</td><td>'+num(-change(r,'init'))+'</td><td>'+num(change(r,'search'))+'</td><td style="color:'+(change(r,'ms')>=0?'#167a70':'#a75c21')+'">'+num(change(r,'ms'))+'</td><td>'+prop(p.resolved,p.lookups)+'</td><td>'+prop(p.local,p.sampled-p.unknown)+'</td></tr>';
+}).join('');
+$('samples').innerHTML=[...new Set(samples.map(x=>x.query))].map(q=>{
+ const a=samples.filter(x=>x.query===q&&+x.threads===32),w=Math.max(...a.map(r=>+r.last));
+ return '<div><h3>'+q+'</h3>'+a.map((r,i)=>'<div style="margin:12px 0">'+['旧版','新版'][i]+' · '+num(r.median)+' → '+num(r.last)+' ms · 间隔 '+num(r.gap)+' ms<div style="background:#edf1f0;height:9px"><div style="width:'+100*r.last/w+'%;height:100%;background:#167a70"><div style="background:#96a6bf;width:'+100*r.median/r.last+'%;height:100%"></div></div></div></div>').join('')+'</div>';
+}).join('');
+const routing=/*READING*/,pairedRuns=/*PAIRS*/;
+const shade=(x,good)=>'<td style="color:'+(good?'#167a70':'#a75c21')+'">'+x+'</td>';
+$('routes').innerHTML=routing.map(r=>'<tr><td>'+r.query+'</td><td>'+num(r.shared_search)+'</td><td>'+num(r.local_search)+'</td>'+shade(ratio(r.shared_search/r.local_search),+r.local_search<+r.shared_search)+'<td>'+r.local_wins+'/6</td></tr>').join('');
+const deltaPct=x=>shade(num(x)+'%',+x<=0);
+$('pairs').innerHTML=pairedRuns.map(r=>'<tr><td>'+r.query+'</td><td>'+r.threads+'</td><td>'+num(r.old_search)+'</td><td>'+num(r.new_search)+'</td>'+deltaPct(r.search_paired_change_pct)+'<td>'+r.search_wins+'/8</td>'+deltaPct(r.ms_paired_change_pct)+'</tr>').join('');
+const repeats=/*REPEATS*/;
+$('repeats').innerHTML=repeats.map(r=>'<tr><td>'+r.query+'</td><td>'+num(r.old_gap)+'</td>'+shade(num(r.new_gap),+r.new_gap<+r.old_gap)+'<td>'+r.wins+'/8</td><td>'+num(r.old_last)+' → '+num(r.new_last)+'</td></tr>').join('');
+const controls=/*CONTROLS*/;
+const namesInControls=[...new Set(controls.map(r=>r.query))];
+$('choose').innerHTML=namesInControls.map(q=>'<option>'+q+'</option>').join('');
+function controlView(){
+ const a=controls.filter(r=>r.query===$('choose').value);
+ $('ablations').innerHTML=a.map(r=>'<tr><td>'+r.threads+'</td>'+['old_search','oldtail_search','nocopy_search','new_search'].map(k=>'<td>'+num(r[k])+'</td>').join('')+'<td>'+ratio(r.tail_gain)+'</td><td>'+(+r.replicated?ratio(r.copy_gain):'—')+'</td></tr>').join('');
+ $('remote').textContent=+a.find(r=>+r.threads===32).replicated?'16 线程建立一个约 1.54 MiB 的索引，32 线程在两个节点各建一份。':'此查询未启用复制。';
+
+}
+$('choose').onchange=controlView;
+controlView();
+function queryView(r){
+ $('query').hidden=!r;if(!r)return;
+ const g=topology[r.id],palette=['#52729b','#126960','#8c541f','#944870','#6246a8','#2c6687','#695e2b'];
+ let degrees=g.labels.map(()=>0);
+ let svg=g.edges.map(([a,b,l])=>{
+  degrees[a]++;degrees[b]++;
+  return '<path d="M'+g.pos[a].join(' ')+' L'+g.pos[b].join(' ')+'" fill="none" stroke="#99acbf" stroke-width="2.3"><title>边 '+a+' – '+b+' · 标签 '+l+'</title></path>';
+ }).join('');
+ $('map').innerHTML=svg+g.pos.map(([x,y],i)=>'<g transform="translate('+x+' '+y+')"><title>顶点 '+i+' · 标签 '+g.labels[i]+' · 度 '+degrees[i]+'</title><rect x="-16" y="-16" height="32" width="32" rx="16" fill="'+palette[g.labels[i]%palette.length]+'"/><text text-anchor="middle" y="5">'+i+'</text></g>').join('');
+ $('queryName').textContent=show(r,'name')+'　'+names[r.shape]+'　'+ratio(r.speedup);
+ $('graphFacts').textContent=g.labels.length+' 个顶点 · '+g.edges.length+' 条边 · '+degrees.filter(v=>v===1).length+' 个叶子 · 32 线程相对上版 '+ratio(r.gain32)+' · 有效拆分 '+num(r.shared32,0)+' 批 · 分出 '+num(r.stolen32,0)+' 个候选';
+ $('timings').innerHTML=[['init','初始化'],['search','搜索'],['span_ms','完整写回'],['overlap','与搜索重叠'],['write','搜索后等待'],['pipeline','搜索和写回'],['ms','增量匹配']].map(([field,title])=>'<tr><td>'+title+'</td>'+['16','32'].map(t=>'<td>'+(r['old_'+field+t] ? num(r['old_'+field+t]):'—')+'</td><td><b>'+num(r[field+t])+'</b></td>').join('')+'</tr>').join('');
+}
+function table(){
+ let list=values.filter(r=>show(r,'name').toLowerCase().includes($('filter').value.toLowerCase()));
+ const val=r=>sort==='name'?+r.id:sort==='shape'?r.shape:sort==='duplicate'?+r.representative:+r[sort];
+ list.sort((a,b)=>{let x=val(a),y=val(b);return ((a.paired==='False'?1:0)-(b.paired==='False'?1:0))||dir*(x<y?-1:x>y?1:0)});
+ $('cols').innerHTML='<tr>'+Object.keys(cols).map(k=>'<th data-col="'+k+'">'+cols[k]+(sort===k?(dir===1?' ↑':' ↓'):'')+'</th>').join('')+'</tr>';
+ $('rows').innerHTML=list.map(r=>'<tr id="q'+r.id+'">'+Object.keys(cols).map(k=>'<td '+(k==='speedup'?'style="color:'+ (+r.speedup>=1.05?'#0a756d':'#a75c21')+';font-weight:bold"':'')+'>'+show(r,k)+'</td>').join('')+'</tr>').join('');
+ list.forEach(r=>{$('q'+r.id).onmouseenter=$('q'+r.id).onclick=()=>queryView(r)});
+ if(list.length===1)queryView(list[0]);
+ document.querySelectorAll('#cols th').forEach(el=>el.onclick=()=>{let k=el.dataset.col;dir=k===sort?-dir:1;sort=k;table()});
+}
+function stages(){
+ const t=$('phase').value, a=values.filter(r=>r.paired==='True');
+ const sum=k=>a.reduce((s,r)=>s+Number(r[k+t]),0);
+ $('bars').innerHTML=a.length?[['ms','增量匹配'],['init','并行初始化'],['search','搜索'],['span_ms','完整写回'],['write','搜索后等待'],['pipeline','搜索和写回合计'],['advances','更新链前进与回退步数']].map(([key,title])=>{
+   const past=sum('old_'+key),now=sum(key),m=Math.max(past,now);
+   const row=(name,n,c)=>'<div class="barlabel">'+name+'<span>'+(key==='advances'?num(n,0)+' 步':num(n)+' ms')+'</span></div><div class="bar"><span style="width:'+100*n/m+'%;background:'+c+'"></span></div>';
+   return '<div class="stage"><div class="flex"><b>'+title+'</b><b style="color:'+(past>=now?'#167a70':'#a75c21')+'">'+ratio(past/now)+'</b></div>'+row('旧版',past,'#96a6bf')+row('新版',now,'#167a70')+'</div>';
+ }).join(''):'没有匹配的查询';
+}
+$('phase').onchange=stages;
+function redraw(){
+ const metric=$('metric').value,scale=metric.startsWith('scale'),init=metric.startsWith('init'),t=metric.slice(-2);
+ const stage=metric==='scale_span'?'span_ms':metric==='scale_pipeline'?'pipeline':metric==='scale_search'?'search':init?'init':metric.startsWith('search')?'search':'ms';
+ const from=scale?stage+'16':'old_'+stage+t,to=scale?stage+'32':stage+t;
+ values=sets[+$('sample').value].filter(r=>!$('kind').value||$('kind').value===r.shape);
+ const a=values.filter(r=>r.paired==='True'),n=a.length,speed=r=>r[from]/r[to];
+ queryView(a.slice().sort((r,s)=>(+s.old_search32-s.search32)-(+r.old_search32-r.search32))[0]);
+ stages();$('count').textContent=n;$('target').textContent=scale?'32 线程更快':'新版更快';
+ $('wins').textContent=a.filter(r=>speed(r)>1).length+' / '+n;
+ $('geo').textContent=n?ratio(Math.exp(a.reduce((s,r)=>s+Math.log(speed(r)),0)/n)):'—';
+ const sum=k=>a.reduce((s,r)=>s+Number(r[k]),0);$('total').textContent=n?ratio(sum(from)/sum(to)):'—';
+ $('title').textContent=$('metric').selectedOptions[0].text;
+ $('legend').innerHTML=Object.keys(names).map(k=>'<span style="color:'+colors[k]+'">● '+names[k]+'</span>').join('');
+ const max=Math.max(2,...a.map(speed)),logs=max>3;
+ $('caption').textContent='横轴为'+cols[from]+' 耗时（ms，对数刻度）。纵轴为加速比'+(logs?'（对数刻度）':'')+'，虚线以上表示加速。';
+ const low=Math.min(.8,...a.map(r=>Math.max(speed(r)*.7,Math.floor(speed(r)*10)/10-.1))),high=Math.ceil(max*5)/5;
+ const order=Math.max(2,Math.ceil(Math.log10(Math.max(100,...a.map(r=>+r[from])))));
+ const start=Math.min(1,...a.map(r=>Math.floor(Math.log10(r[from]))));const x=v=>72+920*(Math.log10(v)-start)/(order-start),y=v=>logs?301-269*Math.log(v/low)/Math.log(high/low):301-269*(v-low)/(high-low);
+ let s='',ticks=[];
+ if(logs)ticks=[.1,.2,.5,1,2,5,10,20,50,100,200,500,1000].filter(v=>v>=low && v<=high);
+ else for(let i=Math.ceil(low*5);i<=high*5;i++)ticks.push(i/5);
+ for(let v of ticks)s+='<path d="M72 '+y(v)+'H1006" stroke="'+(v===1?'#bd774a':'#e1e8ef')+'" stroke-dasharray="'+(v===1?'6 3':'0')+'"/><text x="59" y="'+(y(v)+5)+'" text-anchor="end">'+v.toFixed(logs&&v>=1?0:1)+'×</text>';
+ for(let i=start;i<=order;i++)for(let c of (i===order?[1]:[1,3])){let v=c*10**i;s+='<text text-anchor="middle" x="'+x(v)+'" y="330">'+num(v,v<1?1:0)+'</text>'}
+ const detail=r=>show(r,'name')+'　'+names[r.shape]+'　'+num(r[from])+' → '+num(r[to])+' ms　'+ratio(speed(r));
+ $('plot').innerHTML=s+a.map(r=>'<circle id="dot'+r.id+'" tabindex="0" cx="'+x(r[from])+'" cy="'+y(speed(r))+'" r="5" fill="'+colors[r.shape]+'"><title>'+detail(r)+'</title></circle>').join('');
+ $('info').textContent='悬停查看单项结果，点击可定位到表格。';$('filter').value='';table();
+ function highlight(r){
+  document.querySelectorAll('.active').forEach(el=>el.classList.remove('active'));
+  $('q'+r.id)?.classList.add('active');$('dot'+r.id)?.classList.add('active');
+  queryView(r);$('info').textContent=detail(r);
+ }
+ a.forEach(r=>{let dot=$('dot'+r.id);dot.onmouseenter=dot.onfocus=()=>highlight(r);dot.onclick=()=>{$('filter').value='';table();highlight(r);$('q'+r.id).scrollIntoView({block:'center'})}});
+}
+$('metric').onchange=$('kind').onchange=$('sample').onchange=redraw;
+$('filter').oninput=table;$('reset').onclick=()=>{sort='speedup';dir=1;$('filter').value='';table()};redraw();
+</script></html>
