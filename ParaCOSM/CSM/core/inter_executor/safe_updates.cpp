@@ -258,7 +258,8 @@ struct Step {
     uint32_t need = 0;
     bool simple = false;
     bool finish = false;
-    uint8_t keyA = 0, keyB = 0;
+    uint8_t keyA = 0, keyB = 0, keyC = 0;
+    uint8_t boundNeighbors = 0;
 };
 using Plan = std::vector<Step>;
 using Path = std::array<uint,32>;
@@ -749,13 +750,30 @@ void orderLeaves(Plan &plan, const Graph &q, const std::vector<uint> &order) {
 // Grouped, unlabelled plans only. At a fixed depth, the suffix can
 // inspect the prefix through back edges and same-label exclusions. The
 // anchor is fixed for this plan invocation, so it need not be in the key.
-void prepareSuffixes(Plan &plan, bool noMasks, bool closeCycles) {
+void prepareSuffixes(Plan &plan, bool noMasks, bool packThree) {
+    // For a single-parent leaf, some excluded vertices are known
+    // neighbours of its parent. Do not search the list again for these.
+    // The anchor itself is not yet visible. A paired sibling is unbound.
+    for (size_t i = 2; i < plan.size(); ++i) {
+        auto &step = plan[i];
+        if (step.back.size() != 1 || step.same.empty())
+            continue;
+        const uint parent = step.back.front().parent;
+        auto known = [&](uint k) {
+            if ((parent < 2 && k < 2) || (step.paired && k + 1 == i))
+                return false;
+            const auto &back = plan[std::max(parent, k)].back;
+            return std::any_of(back.begin(), back.end(), [&](auto b) {
+                return b.parent == std::min(parent, k);
+            });
+        };
+        auto it = std::partition(step.same.begin(), step.same.end(), known);
+        step.boundNeighbors = it - step.same.begin();
+    }
     size_t end = plan.size();
     for (size_t d = 2; d < end; ++d) {
         auto &step = plan[d];
         step.simple = noMasks && step.back.size() == 1;
-        if (closeCycles)
-            continue; // Residual path joins retain the entire prefix.
         // Mirror extend's leaf factoring before memoizing the remainder.
         while (plan[end - 1].factor_at == d) {
             auto &last = plan[end - 1];
@@ -777,7 +795,10 @@ void prepareSuffixes(Plan &plan, bool noMasks, bool closeCycles) {
             }
             end = n;
         }
-        if (end < d + 2)
+        // A final multi-way intersection can repeatedly read the same
+        // lists. Cache it for plans with neighbourhood masks. For a leaf
+        // or a lighter plan, keep the direct count / scan.
+        if (end <= d || (end == d + 1 && (noMasks || step.back.size() < 2)))
             continue;
         step.finish = step.simple && end == d + 2 && plan[d + 1].back.size() == 1;
         uint32_t deps = 0;
@@ -791,9 +812,12 @@ void prepareSuffixes(Plan &plan, bool noMasks, bool closeCycles) {
             for (uint k : plan[v].same)
                 include(k);
         }
-        // Skip full prefixes and keys larger than two vertices. For a
-        // constant suffix use the fixed anchor as a nonzero key index.
-        if (std::popcount(deps) <= 2 && d > 2u + std::popcount(deps)) {
+        // Skip full prefixes. When three vertex IDs fit in the existing
+        // two-word key, reserve the high bits for the middle vertex.
+        const auto keys = std::popcount(deps);
+        if (keys <= (packThree && !noMasks ? 3 : 2) && d > 2u + keys) {
+            if (keys == 3)
+                step.keyC = std::countr_zero(deps & (deps - 1));
             step.keyA = deps ? std::countr_zero(deps) : 1;
             step.keyB = deps ? 31 - std::countl_zero(deps) : 1;
         }
@@ -968,13 +992,40 @@ struct Domains {
     }
 };
 
+// Borrow the packed adjacency for one probe. Keep its immutable pointers
+// and layout next to the DFS state. The owner outlives all borrowers.
+struct ReadRows {
+    const Graph &data;
+    const size_t stride;
+    const uint *const offsets, *const targets, *const edge_labels;
+    const uint32_t *const masks;
+    const bool by_label;
+    bool grouped() const { return by_label; }
+    explicit ReadRows(const Rows &r)
+        : data(r.data), stride(r.stride), offsets(r.offsets.get()), targets(r.targets.get()),
+          edge_labels(r.edge_labels.get()), masks(r.masks.get()), by_label(r.grouped()) {}
+    std::span<const uint> neighbors(uint v, uint label) const {
+        auto off = offsets + stride * v + label;
+        return {targets + off[0], off[1] - off[0]};
+    }
+    std::span<const uint> range(uint v, uint label) const {
+        if (!grouped())
+            label = 0;
+        if (label >= stride - 1)
+            return {};
+        return neighbors(v, label);
+    }
+    // ptr always refers to an element of a range returned above.
+    uint edgeLabel(const uint *ptr) const { return edge_labels ? edge_labels[ptr - targets] : 0; }
+};
+
 struct Probe {
     Helpers *pool = nullptr;
     size_t home = 0;
     unsigned level = 0;
     bool borrower = false;
     size_t work = 0;
-    const Rows &rows;
+    ReadRows rows;
     const std::vector<Plan> &plans;
     const size_t cap;
     const std::vector<Directions> &routes;
@@ -1021,7 +1072,7 @@ struct Probe {
     bool inHub(uint u, uint v, uint label) const {
         auto &h = hubs[(u + 5 * label) % hubs.size()];
         if (h.vertex != u || h.label != label) {
-            const auto *off = rows.offsets.get() + u * rows.stride + label;
+            const auto *off = rows.offsets + u * rows.stride + label;
             size_t n = off[1] - off[0];
             for (uint p = head[u]; p != none; p = links[p].next)
                 n += links[p].label == label;
@@ -1083,9 +1134,10 @@ struct Probe {
         auto list = rows.range(u, step.label);
         size_t count = list.size();
         // A paired leaf has one same-label sibling outside the prefix.
-        if (step.same.empty() && head[u] == none)
-            return count;
-        for (uint k : step.same)
+        auto unknown = std::span<const uint>(step.same).subspan(step.boundNeighbors);
+        if (unknown.empty() && head[u] == none)
+            return count - step.boundNeighbors;
+        for (uint k : unknown)
             if (k < d)
                 count -= list.size() <= 12
                     ? std::find(list.begin(), list.end(), path[k]) != list.end()
@@ -1093,12 +1145,12 @@ struct Probe {
         for (uint p = head[u]; p != none; p = links[p].next)
             if (links[p].label == step.label) {
                 bool unused = true;
-                for (uint k : step.same)
+                for (uint k : unknown)
                     if (k < d && path[k] == links[p].to)
                         unused = false;
                 count += unused;
             }
-        return count;
+        return count - step.boundNeighbors;
     }
     size_t pairCount(const Step &x, const Step &y, size_t d) const {
         const size_t nx = leaf(x, d);
@@ -1184,12 +1236,17 @@ struct Probe {
     void extend(std::span<const Step> plan, size_t d) {
         if (plan.back().factor_at == d && rows.grouped() && !rows.edge_labels)
             return factorLeaves(plan, d);
-        if (tail && tail->start == d &&
-            joinPath<true>(plan.size() - d, tail->labels, path[tail->left], path[tail->right], d))
-            return;
         const Step &step = plan[d];
         if (step.keyA && work >= 128) {
-            const uint x = path[step.keyA], y = path[step.keyB];
+            uint x = path[step.keyA], y = path[step.keyB];
+            if (step.keyC) {
+                const uint z = path[step.keyC];
+                // Mix z into the low hash bits as well. Recovering z from
+                // the high bits makes this XOR reversible, even for z == 0.
+                x ^= z;
+                x |= z << 21;
+                y |= (z >> 11) << 21;
+            }
             const size_t i = cacheSlot(x, y, d);
             if (depths[i] == d && memo[i].a == x && memo[i].b == y) {
                 total += std::min(cap - total, memo[i].count);
@@ -1208,6 +1265,12 @@ struct Probe {
     }
 
     void expand(std::span<const Step> plan, size_t d) {
+        // The suffix key includes both bound endpoints (or fixed anchors).
+        // All other prefix vertices excluded by the path join can only
+        // conflict with a same-label vertex, already included in the key.
+        if (tail && tail->start == d &&
+            joinPath<true>(plan.size() - d, tail->labels, path[tail->left], path[tail->right], d))
+            return;
         const Step &step = plan[d];
         if (step.simple) {
             if (d + 1 == plan.size()) {
@@ -1225,6 +1288,56 @@ struct Probe {
         auto candidates = rows.range(path[pivot.parent], step.label);
         if (candidates.empty() && head[path[pivot.parent]] == none)
             return;
+        // With two parents and at most one following step there is
+        // no subtree donation here. Hold the second range once instead of
+        // resolving its offsets for every candidate of the first range.
+        if (step.back.size() == 2 && d + 2 >= plan.size() && rows.grouped() && !rows.edge_labels) {
+            uint u = path[pivot.parent], v = path[step.back[1].parent];
+            auto other = rows.range(v, step.label);
+            if (other.empty() && head[v] == none)
+                return;
+            if (other.size() < candidates.size()) {
+                std::swap(u, v);
+                std::swap(candidates, other);
+            }
+            work += 1 + candidates.size();
+            auto present = [&](uint w) {
+                if (other.size() >= 16 && work >= 128 && other.size() <= 32768)
+                    return inHub(v, w, step.label);
+                if (other.size() <= 12 ? std::find(other.begin(), other.end(), w) != other.end()
+                                       : std::binary_search(other.begin(), other.end(), w))
+                    return true;
+                for (uint p = head[v]; p != none; p = links[p].next)
+                    if (links[p].to == w)
+                        return true;
+                return false;
+            };
+            auto visit = [&](uint w) {
+                for (uint k : step.same)
+                    if (path[k] == w)
+                        return;
+                if (!present(w))
+                    return;
+                if (d + 1 == plan.size())
+                    ++total;
+                else {
+                    path[d] = w;
+                    extend(plan, d + 1);
+                }
+            };
+            for (uint w : candidates) {
+                visit(w);
+                if (total >= cap)
+                    return;
+            }
+            for (uint p = head[u]; p != none; p = links[p].next) {
+                if (links[p].label == step.label)
+                    visit(links[p].to);
+                if (total >= cap)
+                    return;
+            }
+            return;
+        }
         for (size_t i = 1; i < step.back.size(); ++i) {
             auto b = step.back[i];
             auto alt = rows.range(path[b.parent], step.label);
@@ -1280,7 +1393,7 @@ struct Probe {
             if (step.finish && candidates.size() >= 16 && plan.back().back.front().parent == d) {
                 while (candidates.size() >= 16) {
                     for (uint w : candidates.subspan(8, 8)) {
-                        __builtin_prefetch(rows.offsets.get() + rows.stride * w);
+                        __builtin_prefetch(rows.offsets + rows.stride * w);
                         __builtin_prefetch(head + w);
                     }
                     for (const uint &v : candidates.first(8)) {
@@ -1498,7 +1611,7 @@ struct Probe {
             if constexpr (D + 1 < len) {
                 if (i + 4 < next.size()) {
                     const auto future = next[i + 4];
-                    __builtin_prefetch(rows.offsets.get() + rows.stride * future + labels[Left ? k + 1 : k - 1]);
+                    __builtin_prefetch(rows.offsets + rows.stride * future + labels[Left ? k + 1 : k - 1]);
                     __builtin_prefetch(head + future);
                 }
             }
@@ -1724,7 +1837,7 @@ void InterExecutor::SafeUpdates(size_t& edges, size_t& changed, size_t& positive
         const bool indexed = memoize && routes.empty();
         if (indexed)
             for (uint i = 0; i < plans.size(); ++i) {
-                prepareSuffixes(plans[i], !rows.masks, closeCycles);
+                prepareSuffixes(plans[i], !rows.masks, rows.vertices <= (1u << 21));
                 for (size_t j = 2; j < plans[i].size(); ++j) {
                     if (plans[i][j].label >= 16)
                         continue;
