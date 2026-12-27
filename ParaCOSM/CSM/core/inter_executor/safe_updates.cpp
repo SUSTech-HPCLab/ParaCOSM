@@ -4,6 +4,8 @@
 #include <array>
 #include <bit>
 #include <tuple>
+#include <condition_variable>
+#include <mutex>
 #include <chrono>
 #include <cstdlib>
 #include <fstream>
@@ -380,7 +382,7 @@ struct Search {
     const Plan* plan = nullptr;
     Path root{};
     size_t slots = 0;
-    std::atomic<size_t> next{0};
+    alignas(64) std::atomic<size_t> next{0};
     size_t forks = 0, parallel_items = 0;
 
     Search(const Graph& data, const Graph& query, const std::vector<std::vector<uint>>& orders,
@@ -819,13 +821,48 @@ Tail findTail(const Graph &q, const std::vector<uint> &order, size_t labelCount)
     return {};
 }
 
+// Share only work from a single frozen update. All participants finish
+// before its owner advances the incoming heads or applies a leaf factor.
+struct Branches {
+    std::span<const Step> plan;
+    size_t depth;
+    Required pivot;
+    std::span<const uint> candidates;
+    Path path;
+    const Tail *tail;
+    uint *head;
+    alignas(64) std::atomic<size_t> next{0};
+    size_t helpers = 0, sum = 0, stolen = 0;
+    std::condition_variable joined{};
+};
+
+struct Helpers {
+    std::mutex lock;
+    std::condition_variable changed;
+    Branches *offer = nullptr;
+    int arrived = 0, idle = 0;
+    std::atomic<bool> available{false};
+    size_t splits = 0, stolen = 0, shared = 0;
+
+    // Called under lock. Once the range has been drained another owner
+    // can publish, even while the last branches are still being searched.
+    void withdraw(Branches &job) {
+        if (offer == &job) {
+            offer = nullptr;
+            available.store(idle > 0, std::memory_order_relaxed);
+        }
+    }
+};
+
 struct Probe {
+    Helpers *pool = nullptr;
+    size_t work = 0;
     const Rows &rows;
     const std::vector<Plan> &plans;
     const size_t cap;
     const std::vector<Directions> &routes;
     static constexpr uint none = Delta::none;
-    uint *const head;
+    uint *head;
     const Delta::Link *links;
     Path path{};
     const Tail *tails = nullptr;
@@ -843,8 +880,71 @@ struct Probe {
         head[links[p + 1].to] = p;
         head[links[p].to] = p + 1;
     }
+    // Any cached membership belongs to one frozen update. Clear the
+    // keys before changing the incoming heads, retaining only capacity.
+    // A busy hub otherwise pays for a linked-list walk for each back edge.
+    // Cache up to 16 (vertex, label) lists per probe, for unlabelled
+    // edges only. Larger lists use the usual sorted lookup and link scan.
+    struct Hub {
+        uint vertex = none, label = 0;
+        std::vector<uint> slots;
+        size_t home(uint w) const {
+            return (uint64_t(w) * 11400714819323198485ull) >> (64 - std::countr_zero(slots.size()));
+        }
+    };
+    mutable std::array<Hub, 16> hubs;
+    mutable bool cached = false;
+    void resetHubs() {
+        if (cached) {
+            for (auto &h : hubs)
+                h.vertex = none;
+            cached = false;
+        }
+    }
+    bool inHub(uint u, uint v, uint label) const {
+        auto &h = hubs[(u + 5 * label) % hubs.size()];
+        if (h.vertex != u || h.label != label) {
+            const auto *off = rows.offsets.get() + u * rows.stride + label;
+            size_t n = off[1] - off[0];
+            for (uint p = head[u]; p != none; p = links[p].next)
+                n += links[p].label == label;
+            if (n > 32768) {
+                auto list = rows.range(u, label);
+                if (std::binary_search(list.begin(), list.end(), v))
+                    return true;
+                for (uint p = head[u]; p != none; p = links[p].next)
+                    if (links[p].to == v)
+                        return true;
+                return false;
+            }
+            h.slots.assign(std::bit_ceil(2 * n), none);
+            auto add = [&](uint w) {
+                size_t i = h.home(w);
+                while (h.slots[i] != none)
+                    i = (i + 1) & (h.slots.size() - 1);
+                h.slots[i] = w;
+            };
+            for (uint i = off[0]; i < off[1]; ++i)
+                add(rows.targets[i]);
+            for (uint p = head[u]; p != none; p = links[p].next)
+                if (links[p].label == label)
+                    add(links[p].to);
+            h.label = label;
+            h.vertex = u;
+            cached = true;
+        }
+        size_t i = h.home(v);
+        while (h.slots[i] != none) {
+            if (h.slots[i] == v)
+                return true;
+            i = (i + 1) & (h.slots.size() - 1);
+        }
+        return false;
+    }
     bool has(uint u, uint v, uint l, uint label) const {
         auto list = rows.range(u, label);
+        if (list.size() >= 16 && work >= 128 && list.size() <= 32768 && rows.grouped() && !rows.edge_labels)
+            return l == 0 && inHub(u, v, label);
         if (list.size() <= 12) {
             for (const uint &w : list)
                 if (w == v)
@@ -944,6 +1044,13 @@ struct Probe {
             total += std::min(leaf(step, d), cap - total);
             return;
         }
+        work += 1 + candidates.size();
+        scan(plan, d, pivot, candidates, head[path[pivot.parent]]);
+    }
+
+    void scan(std::span<const Step> plan, size_t d, Required pivot,
+              std::span<const uint> candidates, uint first) {
+        const Step &step = plan[d];
         auto try_one = [&](uint v) {
             if (step.need && rows.masks && !fits(v, step.need))
                 return;
@@ -960,20 +1067,130 @@ struct Probe {
                 extend(plan, d + 1);
             }
         };
+        auto visit = [&](const uint &v) {
+            if (rows.edgeLabel(&v) == pivot.edge &&
+                (rows.grouped() || rows.data.vlabels_[v] == step.label))
+                try_one(v);
+        };
+        // Sample work below this prefix in batches. Leave cheap nodes
+        // serial and keep incremental links exclusively on the owner.
+        if (d + 2 < plan.size() && candidates.size() >= 12) {
+            const size_t start = work;
+            while (candidates.size() >= 12) {
+                if (work - start >= 512 && pool && pool->available.load(std::memory_order_relaxed)
+                    && donate(plan, d, pivot, candidates)) {
+                    if (total >= cap)
+                        return;
+                    candidates = {};
+                    break;
+                }
+                for (const uint &v : candidates.first(8)) {
+                    visit(v);
+                    if (total >= cap)
+                        return;
+                }
+                candidates = candidates.subspan(8);
+            }
+        }
         for (const uint &v : candidates) {
-            if (rows.edgeLabel(&v) != pivot.edge ||
-                (!rows.grouped() && rows.data.vlabels_[v] != step.label))
-                continue;
-            try_one(v);
+            visit(v);
             if (total >= cap)
                 return;
         }
-        for (uint p = head[path[pivot.parent]]; p != none; p = links[p].next) {
+        for (uint p = first; p != none; p = links[p].next) {
             auto x = links[p];
             if (x.edge == pivot.edge && x.label == step.label)
                 try_one(x.to);
             if (total >= cap)
                 return;
+        }
+    }
+
+    size_t browse(Branches &job) {
+        size_t taken = 0;
+        while (total < cap) {
+            const size_t i = job.next.fetch_add(1, std::memory_order_relaxed);
+            if (i >= job.candidates.size())
+                break;
+            auto part = job.candidates.subspan(i, 1);
+            scan(job.plan, job.depth, job.pivot, part, none);
+            taken += part.size();
+        }
+        return taken;
+    }
+
+    bool donate(std::span<const Step> plan, size_t d, Required pivot,
+                std::span<const uint> candidates) {
+        auto &p = *pool;
+        std::unique_lock guard(p.lock, std::try_to_lock);
+        if (!guard || !p.idle || p.offer)
+            return false;
+        Branches job{plan, d, pivot, candidates, path, tail, head};
+        p.offer = &job;
+        p.available.store(false, std::memory_order_relaxed);
+        ++p.splits;
+        guard.unlock();
+        p.changed.notify_all();
+        // Finish this range with the same cursor as borrowers. Neither
+        // side can publish nested jobs while processing borrowed branches.
+        pool = nullptr;
+        browse(job);
+        pool = &p;
+        guard.lock();
+        p.withdraw(job);
+        job.joined.wait(guard, [&] { return !job.helpers; });
+        p.shared += job.stolen != 0;
+        p.stolen += job.stolen;
+        total += std::min(cap - total, job.sum);
+        return true;
+    }
+
+    // Idle probes can lend their private scratch both before the write
+    // gate and after committing rows. A borrower never advances the heads.
+    template<class Commit>
+    void retire(int team, Commit commit) {
+        auto &p = *pool;
+        pool = nullptr;
+        std::unique_lock guard(p.lock);
+        const int threshold = team - team / 8;
+        if (++p.arrived == threshold || p.arrived == team)
+            p.changed.notify_all();
+        bool wrote = false;
+        for (;;) {
+            if (!wrote && p.arrived >= threshold) {
+                guard.unlock();
+                commit();
+                wrote = true;
+                guard.lock();
+            }
+            if (p.arrived == team)
+                return;
+            if (!p.offer) {
+                ++p.idle;
+                p.available.store(true, std::memory_order_relaxed);
+                p.changed.wait(guard, [&] {
+                    return p.offer || p.arrived >= (wrote ? team : threshold);
+                });
+                --p.idle;
+                p.available.store(p.idle && !p.offer, std::memory_order_relaxed);
+                continue;
+            }
+            Branches &job = *p.offer;
+            ++job.helpers;
+            guard.unlock();
+            resetHubs();
+            work = 0;
+            path = job.path;
+            head = job.head;
+            tail = job.tail;
+            total = 0;
+            const auto taken = browse(job);
+            guard.lock();
+            job.stolen += taken;
+            job.sum += std::min(cap - job.sum, total);
+            if (!--job.helpers)
+                job.joined.notify_one();
+            p.withdraw(job);
         }
     }
     // Join the two arms of a residual path at their common vertex.
@@ -1357,7 +1574,7 @@ void InterExecutor::SafeUpdates(size_t& edges, size_t& changed, size_t& positive
         // Each block exclusively owns both vectors of every row it touches.
         // No scalar graph metadata is published until the team joins.
         alignas(64) std::atomic<size_t> nextBlock{0};
-        alignas(64) std::atomic<int> arrived{0};
+        Helpers helpers;
         auto commitRows = [&](size_t tid) {
             bool wrote = false;
             std::vector<std::pair<uint, uint>> pending;
@@ -1456,6 +1673,7 @@ void InterExecutor::SafeUpdates(size_t& edges, size_t& changed, size_t& positive
         {
             const int tid = omp_get_thread_num();
             Probe worker{rows, plans, gf->max_num_results_, routes, delta, heads + tid * pitch};
+            worker.pool = &helpers;
             worker.dispatch = &dispatch;
             worker.tails = tails.empty() ? nullptr : tails.data();
             size_t cursor = 0, done = 0;
@@ -1523,6 +1741,8 @@ void InterExecutor::SafeUpdates(size_t& edges, size_t& changed, size_t& positive
                         worker.advance(cursor++);
                     const auto &edge = stream[selected[j]];
                     counts[j] = indexed ? worker.groupedSearch(edge) : worker.search(edge);
+                    worker.resetHubs();
+                    worker.work = 0;
                     ++done;
                 }
             }
@@ -1530,24 +1750,13 @@ void InterExecutor::SafeUpdates(size_t& edges, size_t& changed, size_t& positive
             jobs[tid] = done;
             advances[tid] = moves;
             timing[tid].search = ms(t0);
-            // Let the last eighth of the team finish the search tail
-            // independently. Starting with a lone writer would serialize
-            // cold rows. Use the actual team size, including reduced teams.
-            const int threshold = team - team / 8;
-            int n = 1 + arrived.fetch_add(1);
-            if (n == threshold)
-                arrived.notify_all();
-            while (n < threshold) {
-                arrived.wait(n);
-                n = arrived.load();
-            }
-            // A full set of claims guarantees a complete prefix at join.
-            // Search reads only packed rows, immutable labels/links and
-            // private heads. It never reads the vectors we are writing.
-            // If any chunk is missing, defer to the post-join prefix path.
-            if (nextBlock.load(std::memory_order_relaxed) ||
-                std::none_of(claimed.begin(), claimed.end(), unclaimed))
-                commitRows(tid);
+            worker.retire(team, [&] {
+                // As before, write only after 7/8 of the team has finished
+                // and every chunk is claimed. Otherwise defer to prefix repair.
+                if (nextBlock.load(std::memory_order_relaxed) ||
+                    std::none_of(claimed.begin(), claimed.end(), unclaimed))
+                    commitRows(tid);
+            });
         }
         double search_ms = 0;
         for (auto &t : timing)
@@ -1645,6 +1854,7 @@ void InterExecutor::SafeUpdates(size_t& edges, size_t& changed, size_t& positive
                   << " head_loads=" << std::accumulate(loads.begin(), loads.end(), size_t{0})
                   << " partitions=" << bands
                   << " advances=" << std::accumulate(advances.begin(), advances.end(), size_t{0})
+                  << " splits=" << helpers.splits << " shared=" << helpers.shared << " stolen=" << helpers.stolen
                   << " writers=" << writers << std::setprecision(10)
                   << " search=" << search_ms << " write=" << match_ms - search_ms
                   << " span_ms=" << std::max(0., last - first) << " begin_ms=" << first << " end_ms=" << last
