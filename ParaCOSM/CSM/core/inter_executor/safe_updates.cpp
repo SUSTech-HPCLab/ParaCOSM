@@ -262,6 +262,7 @@ struct Step {
     uint8_t keyA = 0, keyB = 0, keyC = 0;
     uint8_t boundNeighbors = 0;
     bool localLeaf = false;
+    bool pendant = false;
 };
 using Plan = std::vector<Step>;
 using Path = std::array<uint,32>;
@@ -808,6 +809,24 @@ void prepareSuffixes(Plan &plan, bool noMasks, bool packThree) {
             }
             end = n;
         }
+        // Fold a pendant two-edge arm only if all remaining constraints
+        // are independent of its intermediate vertex. Both sets of
+        // exclusions must already be guaranteed neighbours.
+        if (step.simple && end > d + 2 && step.same.size() == step.boundNeighbors) {
+            const auto &child = plan[end - 1];
+            if (child.factor_at == d + 1 && !child.paired && child.back.front().parent == d &&
+                child.same.size() == child.boundNeighbors) {
+                step.pendant = true;
+                for (size_t j = d + 1; j + 1 < end; ++j) {
+                    for (auto b : plan[j].back)
+                        if (b.parent == d)
+                            step.pendant = false;
+                    for (uint k : plan[j].same)
+                        if (k == d)
+                            step.pendant = false;
+                }
+            }
+        }
         // A final multi-way intersection can repeatedly read the same
         // lists. Cache it for plans with neighbourhood masks. For a leaf
         // or a lighter plan, keep the direct count / scan.
@@ -1000,7 +1019,11 @@ struct Domains {
         const int n = 1 + arrived.fetch_add(1);
         if (n == threshold || n == team)
             for (auto &p : pools) {
-                std::lock_guard guard(p.lock);
+                {
+                    std::lock_guard guard(p.lock);
+                    if (!p.idle)
+                        continue;
+                }
                 p.changed.notify_all();
             }
     }
@@ -1191,6 +1214,11 @@ struct Probe {
     mutable std::array<Hub, 16> hubs;
     mutable bool cached = false;
     void resetHubs() {
+        if (havePairs) {
+            for (auto &p : overlaps)
+                p.a = none;
+            havePairs = false;
+        }
         if (cached) {
             for (auto &h : hubs)
                 h.vertex = none;
@@ -1328,6 +1356,11 @@ struct Probe {
             }
         return count - step.boundNeighbors;
     }
+    struct Overlap {
+        uint a = none, b, label, na, nb, both;
+    };
+    mutable std::array<Overlap, 32> overlaps;
+    mutable bool havePairs = false;
     size_t pairCount(const Step &x, const Step &y, size_t d) const {
         uint u = path[x.back.front().parent], v = path[y.back.front().parent];
         if (u == v) {
@@ -1341,6 +1374,35 @@ struct Probe {
         }
         if (a.empty() && head[u] == none)
             return 0;
+        // Multiple branches can reuse the unfiltered intersection. Only
+        // cache it within this frozen update. Subtract each bound vertex
+        // from both sets and, if present in both, from the intersection.
+        if (!x.same.empty() && b.size() >= 4 && work >= 128) {
+            auto &r = overlaps[(31 * u + 7 * v + x.label) % overlaps.size()];
+            if (r.a != u || r.b != v || r.label != x.label) {
+                uint na = a.size(), nb = b.size(), both = 0;
+                for (uint w : a)
+                    both += has(v, w, 0, x.label);
+                for (uint p = head[u]; p != none; p = links[p].next)
+                    if (links[p].label == x.label) {
+                        ++na;
+                        both += has(v, links[p].to, 0, x.label);
+                    }
+                for (uint p = head[v]; p != none; p = links[p].next)
+                    nb += links[p].label == x.label;
+                r = {u, v, x.label, na, nb, both};
+                havePairs = true;
+            }
+            uint na = r.na, nb = r.nb, common = r.both;
+            for (uint k : x.same) {
+                const bool l = has(u, path[k], 0, x.label);
+                const bool h = has(v, path[k], 0, x.label);
+                na -= l;
+                nb -= h;
+                common -= l && h;
+            }
+            return std::min<uint64_t>(cap, uint64_t(na) * nb - common);
+        }
         auto allowed = [&](uint w) {
             for (uint k : x.same)
                 if (path[k] == w)
@@ -1433,10 +1495,53 @@ struct Probe {
         const size_t added = total - before;
         total = added > (cap - before) / factor ? cap : before + added * factor;
     }
+    // Under one frozen prefix, cache the sum of child degrees before
+    // path exclusions. The tag separates it from suffix and leaf counts.
+    void foldArm(std::span<const Step> plan, size_t d) {
+        const auto &step = plan[d];
+        const auto &child = plan.back();
+        const uint u = path[step.back.front().parent];
+        const size_t tag = d + 65;
+        const size_t i = cacheSlot(u, u, tag);
+        auto degree = [&](uint v) {
+            size_t n = rows.range(v, child.label).size();
+            for (uint p = head[v]; p != none; p = links[p].next)
+                n += links[p].label == child.label;
+            return n;
+        };
+        if (depths[i] != tag || memo[i].a != u) {
+            auto list = rows.range(u, step.label);
+            uint n = list.size();
+            size_t sum = 0;
+            for (uint w : list)
+                sum += degree(w);
+            for (uint p = head[u]; p != none; p = links[p].next)
+                if (links[p].label == step.label) {
+                    ++n;
+                    sum += degree(links[p].to);
+                }
+            memo[i] = {u, n, sum};
+            depths[i] = tag;
+        }
+        // Remove excluded intermediates first. Only eligible intermediates
+        // are guaranteed to have every required child neighbour.
+        size_t factor = memo[i].count;
+        for (uint k : step.same)
+            factor -= degree(path[k]);
+        factor -= (memo[i].b - step.same.size()) * child.boundNeighbors;
+        if (!factor)
+            return;
+        const size_t before = total;
+        extend(plan.first(plan.size() - 1), d + 1);
+        const size_t added = total - before;
+        total = added > (cap - before) / factor ? cap : before + added * factor;
+    }
     void extend(std::span<const Step> plan, size_t d) {
         if (plan.back().factor_at == d && rows.grouped() && !rows.edge_labels)
             return factorLeaves(plan, d);
         const Step &step = plan[d];
+        if (step.pendant && work >= 128)
+            return foldArm(plan, d);
         if (step.keyA && work >= 128) {
             uint x = path[step.keyA], y = path[step.keyB];
             if (step.keyC) {
@@ -1745,18 +1850,31 @@ struct Probe {
         auto &p = *pool;
         const int threshold = team - team / 8;
         domains.arrive(team, threshold);
+        // Late arrivals can join the writers without first contending
+        // with the entire awakened pool for its offer mutex.
+        bool wrote = domains.arrived.load() >= threshold;
+        if (wrote) {
+            commit();
+            if (domains.arrived.load() == team)
+                return;
+        }
         std::unique_lock guard(p.lock);
-        bool wrote = false;
         for (;;) {
             if (!wrote && domains.arrived.load() >= threshold) {
                 guard.unlock();
                 commit();
                 wrote = true;
+                if (domains.arrived.load() == team)
+                    return;
                 guard.lock();
             }
             if (domains.arrived.load() == team)
                 return;
             if (!p.offer) {
+                // Keep helpers for late splits without parking a whole
+                // socket on the last owner's condition variable.
+                if (wrote && p.idle >= 4)
+                    return;
                 ++p.idle;
                 p.available.store(true, std::memory_order_relaxed);
                 p.changed.wait(guard, [&] {
@@ -2323,7 +2441,13 @@ void InterExecutor::SafeUpdates(size_t& edges, size_t& changed, size_t& positive
         std::vector<size_t> advances(threads), loads(threads);
         const size_t bands = delta.seeds.size() + 1;
         struct alignas(64) Queue {
-            std::atomic<size_t> pos{0};
+            // A single ticket orders claims from both ends. Each half counts
+            // chunks, bounded by the paired 32-bit link offsets / grain
+            // plus one unsuccessful claim per worker.
+            std::atomic<uint64_t> pos{0};
+            static size_t taken(uint64_t ticket) {
+                return uint32_t(ticket) + size_t(ticket >> 32);
+            }
         };
         std::vector<Queue> queues(bands);
         size_t applied = 0;
@@ -2371,17 +2495,23 @@ void InterExecutor::SafeUpdates(size_t& edges, size_t& changed, size_t& positive
             size_t remote = 0;
             size_t current = bands;
             size_t moves = 0;
+            // Home workers advance from the shared entry snapshot. Switch
+            // to the exit snapshot on a late steal, keeping each worker
+            // monotone within a lane and both sets of claims disjoint.
+            bool reverse = false;
             while (!stop) {
-                const size_t local = queues[lane].pos.fetch_add(1, std::memory_order_relaxed);
-                const size_t chunk = lane * (band / grain) + local;
-                if (local >= band / grain || chunk >= chunks) {
+                const auto ticket = queues[lane].pos.fetch_add(reverse ? (uint64_t{1} << 32) : 1,
+                                                                std::memory_order_relaxed);
+                const size_t begin = lane * (band / grain);
+                const size_t limit = std::min(chunks, begin + band / grain);
+                if (Queue::taken(ticket) >= limit - begin) {
                     size_t r = 0;
                     // Prefer nearby work, but avoid copying a full seed
                     // for a nearly drained queue when another has a long tail.
                     for (size_t i = 0; i < bands; ++i) {
                         const auto pos = queues[i].pos.load(std::memory_order_relaxed);
                         const auto end = std::min(chunks, (i + 1) * (band / grain));
-                        const auto next = i * (band / grain) + pos;
+                        const auto next = i * (band / grain) + Queue::taken(pos);
                         if (next >= end)
                             continue;
                         size_t score = end - next;
@@ -2394,12 +2524,19 @@ void InterExecutor::SafeUpdates(size_t& edges, size_t& changed, size_t& positive
                     }
                     if (!r)
                         break;
+                    // Use the same locality-weighted estimate as the victim
+                    // selection. Direction only affects work distribution.
+                    reverse = r <= band / grain / 2;
                     continue;
                 }
+                const size_t chunk = reverse ? limit - 1 - (ticket >> 32) : begin + uint32_t(ticket);
                 // Irrevocable claim: cancellation is checked only between
                 // chunks. Every j below must be processed, even after stop.
                 // The flag conveys no counts or graph data.
                 claimed[chunk].store(1, std::memory_order_relaxed);
+                const size_t first = chunk * grain;
+                const size_t end = std::min(first + grain, selected.size());
+                const size_t target = reverse ? end - 1 : first;
                 if (current != lane) {
                     current = lane;
                     ++loads[tid];
@@ -2407,12 +2544,11 @@ void InterExecutor::SafeUpdates(size_t& edges, size_t& changed, size_t& positive
                         remote += owner(lane) != home;
                     else if (delta.nodes.size() == size_t(team))
                         remote += delta.nodes[(lane * team + bands - 1) / bands] != domains.ids[home];
-                    const size_t first = chunk * grain;
                     const size_t start = lane * band;
                     const size_t past = std::min(selected.size(), start + band);
                     // A steal near the end can start at the next boundary.
                     // Undo links in reverse order before the first lookup.
-                    if (first - start <= past - first) {
+                    if (target - start <= past - target) {
                         if (!lane)
                             std::fill_n(worker.head, rows.vertices, Delta::none);
                         else
@@ -2421,22 +2557,21 @@ void InterExecutor::SafeUpdates(size_t& edges, size_t& changed, size_t& positive
                     } else {
                         const auto *endHeads = lane + 1 == bands ? delta.scratch.get() : delta.seeds[lane].get();
                         std::copy_n(endHeads, rows.vertices, worker.head);
-                        for (size_t j = past; j > first;) {
-                            --j;
-                            const auto *pair = delta.links.get() + 2 * j;
-                            worker.head[pair[1].to] = pair[0].next;
-                            worker.head[pair[0].to] = pair[1].next;
-                        }
-                        moves += past - first;
-                        cursor = first;
+                        cursor = past;
                     }
                 }
-                moves += std::min((chunk + 1) * grain, selected.size()) - 1 - cursor;
-                const size_t end = std::min((chunk + 1) * grain, selected.size());
-                for (size_t j = chunk * grain; j < end; ++j) {
-                    // Within a partition each worker advances monotonically.
-                    // Starting from its incoming heads, expose only prior
-                    // links. No neighbour lookup needs an order comparison.
+                // Restore the exact prefix before searching either end. The
+                // two links of an insertion record both predecessor heads.
+                // Only this probe mutates its copy, after all borrowers join.
+                moves += cursor < target ? target - cursor : cursor - target;
+                moves += end - first - 1;
+                for (size_t k = 0; k < end - first; ++k) {
+                    const size_t j = reverse ? end - 1 - k : first + k;
+                    while (cursor > j) {
+                        const auto *pair = delta.links.get() + 2 * --cursor;
+                        worker.head[pair[1].to] = pair[0].next;
+                        worker.head[pair[0].to] = pair[1].next;
+                    }
                     while (cursor < j)
                         worker.advance(cursor++);
                     const auto &edge = stream[selected[j]];
@@ -2452,8 +2587,10 @@ void InterExecutor::SafeUpdates(size_t& edges, size_t& changed, size_t& positive
             advances[tid] = moves;
             timing[tid].search = ms(t0);
             worker.retire(domains, team, [&] {
-                // As before, write only after 7/8 of the team has finished
+                // Write only after 7/8 of the team has finished
                 // and every chunk is claimed. Otherwise defer to prefix repair.
+                if (nextBlock.load(std::memory_order_relaxed) >= rows.blocks.size())
+                    return;
                 if (nextBlock.load(std::memory_order_relaxed) ||
                     std::none_of(claimed.begin(), claimed.end(), unclaimed))
                     commitRows(tid);
