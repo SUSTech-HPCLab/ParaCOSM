@@ -1,5 +1,7 @@
 #include <unordered_set>
 #include <vector>
+#include <climits>
+#include <limits>
 
 #include "utils/types.h"
 #include "graph_storage/graph.h"
@@ -13,7 +15,13 @@ matching::matching(Graph& query_graph, Graph& data_graph,
 : query_(query_graph)
 , data_(data_graph)
 
-, max_num_results_(max_num_results)
+// UINT_MAX is the CLI's historical default for "unlimited". Keeping it as a
+// literal per-edge cap silently truncated hot edges above 2^32-1 matches even
+// though every enumeration counter is size_t. Expand only that sentinel to the
+// native counter width; explicit smaller --max-results values remain caps.
+, max_num_results_(max_num_results == static_cast<size_t>(UINT_MAX)
+                       ? std::numeric_limits<size_t>::max()
+                       : max_num_results)
 , print_preprocessing_results_(print_prep)
 , print_enumeration_results_(print_enum)
 , homomorphism_(homo)
@@ -67,6 +75,29 @@ bool matching::Classify(uint v1, uint v2, uint label){
     return false;
 }
 
+size_t matching::EnumerateNewEdge(uint v1, uint v2, uint label, size_t /*thread_id*/)
+{
+    size_t before = num_positive_results_;
+    AddEdge(v1, v2, label);
+    return num_positive_results_ - before;
+}
+
+size_t matching::EnumerateNewEdgeVersioned(uint v1, uint v2, uint label,
+                                            size_t thread_id, uint /*max_timestamp*/)
+{
+    return EnumerateNewEdge(v1, v2, label, thread_id);
+}
+
+void matching::PrepareBatchEnumeration(size_t /*num_threads*/)
+{
+    // Default: nothing to prepare
+}
+
+void matching::UpdateIndexForEdge(uint /*v1*/, uint /*v2*/, uint /*label*/)
+{
+    // Default: no-op (algorithms without auxiliary indices)
+}
+
 void matching::GetNumInitialResults(size_t &num_initial_results)
 {
     num_initial_results = num_initial_results_;
@@ -92,4 +123,4 @@ void matching::PrintCounter()
     // std::cout << num_intermediate_results_without_results_ << " intermediate results without results.\n";
 }
 
-// bool 
+// bool

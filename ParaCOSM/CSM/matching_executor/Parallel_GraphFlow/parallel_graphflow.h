@@ -58,10 +58,40 @@ public:
     void Preprocessing() override;
     void InitialMatching() override;
 
+    // GPU inter-update needs matching orders
+    const std::vector<std::vector<uint>>& GetMatchingOrders() const override {
+        return order_vs_;
+    }
+
     bool Classify(uint v1, uint v2, uint label) override;
 
     void AddEdge(uint v1, uint v2, uint label) override;
     void RemoveEdge(uint v1, uint v2) override;
+
+    /**
+     * @brief Enumerate matches for an edge already in the graph (thread-safe).
+     * Uses FindMatches_local with local_vec_visited_local[thread_id].
+     */
+    size_t EnumerateNewEdge(uint v1, uint v2, uint label, size_t thread_id) override;
+
+    /**
+     * @brief Enumerate matches using versioned graph: only edges with timestamp <= max_ts are visible.
+     */
+    size_t EnumerateNewEdgeVersioned(uint v1, uint v2, uint label,
+                                      size_t thread_id, uint max_timestamp) override;
+
+    /**
+     * @brief Resize per-thread state for batch enumeration.
+     */
+    void PrepareBatchEnumeration(size_t num_threads) override;
+
+    // Single OMP parallel region for entire update stream
+    void PersistentParallelUpdate(
+        Graph& data_graph,
+        size_t& num_v_updates, size_t& num_e_updates,
+        size_t& unsafe_updates,
+        size_t& positive_num_results_last,
+        size_t& negative_num_results_last);
 
     void AddEdgeWithSubflow(uint v1, uint v2, uint label, tf::Subflow& sf);
     void RemoveEdgeWithSubflow(uint v1, uint v2, tf::Subflow& sf);
@@ -157,9 +187,17 @@ private:
         , size_t thread_id
     );
 
-    void FindMatches_local_m(uint order_index, uint depth, std::vector<uint> m, size_t &num_results);
+    void FindMatches_local_m(uint order_index, uint depth, std::vector<uint>& m, size_t &num_results);
 
-    void FindMatches_local(uint order_index, uint depth, std::vector<uint> m, size_t &num_results, size_t thread_id);
+    void FindMatches_local(uint order_index, uint depth, std::vector<uint>& m, size_t &num_results, size_t thread_id);
+
+    // Versioned variant: only considers edges with timestamp <= max_ts
+    void FindMatches_versioned(uint order_index, uint depth, std::vector<uint>& m,
+                                size_t &num_results, size_t thread_id, uint max_ts);
+
+    // Work-splitting: pushes excess candidates to steal_queue_ for idle threads
+    void FindMatches_local_ws(uint order_index, uint depth,
+        std::vector<uint>& m, size_t &num_results, size_t thread_id);
 
     // Work-splitting version: splits large subtrees into steal_queue_
     void FindMatches_local_splitting(uint order_index, uint depth,
@@ -167,6 +205,9 @@ private:
         size_t &num_results, size_t thread_id);
 
     void Parallel_FindMatches2(uint order_index, uint depth, std::vector<uint> m, size_t &num_results);
+
+    // Inner version: uses #pragma omp for (works inside existing parallel region)
+    void Parallel_FindMatches2_inner(uint order_index, uint depth, std::vector<uint>& m, size_t &num_results);
 
     void Process_vertex_queue(uint order_index, uint depth, std::vector<uint> m, size_t &num_results);
 

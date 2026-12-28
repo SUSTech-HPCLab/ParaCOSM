@@ -1,65 +1,40 @@
 cmake_minimum_required(VERSION 3.16)
 
 # -----------------------------
-# 1. Set Intel oneAPI compiler
+# 1. Project declaration (CXX + CUDA)
 # -----------------------------
-set(ONEAPI_ROOT $ENV{HOME}/intel/oneapi)
-set(INTEL_COMPILER_ROOT ${ONEAPI_ROOT}/compiler/2025.3)
-if(NOT DEFINED CMAKE_CXX_COMPILER AND NOT DEFINED ENV{CXX}
-   AND EXISTS "${INTEL_COMPILER_ROOT}/bin/icpx")
-    set(CMAKE_CXX_COMPILER ${INTEL_COMPILER_ROOT}/bin/icpx)
-endif()
+project(CSM LANGUAGES CXX CUDA)
 
 # -----------------------------
-# 2. Project declaration
-# -----------------------------
-project(CSM LANGUAGES CXX)
-
-# -----------------------------
-# 3. Compilation options
+# 2. Compilation options
 # -----------------------------
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 
-# Common optimizations and warnings
-add_compile_options(
-    -g
-    -O3
-    -Wall
-    -Wno-unused-command-line-argument
-)
-
-# -----------------------------
-# 4. Intel TBB paths
-# -----------------------------
-set(TBB_ROOT ${ONEAPI_ROOT}/tbb/latest)
-set(TBB_INC ${TBB_ROOT}/include)
-
-# Auto-detect TBB lib directory (different oneAPI versions use different layouts)
-if(EXISTS "${TBB_ROOT}/lib/intel64/gcc4.8")
-    set(TBB_LIB_DIR ${TBB_ROOT}/lib/intel64/gcc4.8)
-else()
-    set(TBB_LIB_DIR ${TBB_ROOT}/lib)
+# CUDA settings
+set(CMAKE_CUDA_STANDARD 17)
+set(CMAKE_CUDA_STANDARD_REQUIRED ON)
+if(NOT DEFINED CMAKE_CUDA_ARCHITECTURES)
+    # Build a portable binary for the machines used by the project:
+    # Volta V100 (sm_70) and Ampere A100 (sm_80). Users can override this with
+    # -DCMAKE_CUDA_ARCHITECTURES=<arch-list>.
+    set(CMAKE_CUDA_ARCHITECTURES "70;80" CACHE STRING
+        "CUDA architectures to build for (70=V100, 80=A100)")
 endif()
 
-include_directories(
-    ${TBB_INC}
-    ${CMAKE_SOURCE_DIR}
-    ${CMAKE_SOURCE_DIR}/external
-)
- 
-link_directories(${TBB_LIB_DIR})
-
 # -----------------------------
-# 5. OpenMP
+# 3. Dependencies
 # -----------------------------
+find_package(TBB REQUIRED)
 find_package(OpenMP REQUIRED)
-if(OpenMP_CXX_FOUND)
-    message(STATUS "Found OpenMP: ${OpenMP_CXX_FLAGS}")
-endif()
+find_package(CUDAToolkit REQUIRED)
+
+message(STATUS "C++ compiler: ${CMAKE_CXX_COMPILER_ID} ${CMAKE_CXX_COMPILER_VERSION}")
+message(STATUS "CUDA Toolkit: ${CUDAToolkit_VERSION}")
+message(STATUS "CUDA architectures: ${CMAKE_CUDA_ARCHITECTURES}")
 
 # -----------------------------
-# 6. Source files
+# 4. Source files
 # -----------------------------
 set(MATCH matching_executor)
 set(UTILS utils)
@@ -75,6 +50,7 @@ set(PARALLEL_SYMBI ${MATCH}/Parallel_SymBi)
 set(PARALLEL_TURBOFLUX ${MATCH}/Parallel_TurboFlux)
 set(PARALLEL_GRAPHFLOW ${MATCH}/Parallel_GraphFlow)
 set(PARALLEL_NEWSP ${MATCH}/Parallel_NewSP)
+set(PARALLEL_CALIG ${MATCH}/Parallel_CaLiG)
 
 set(SRC_FILES
     ${MATCH}/main.cpp
@@ -90,6 +66,8 @@ set(SRC_FILES
     ${PARALLEL_TURBOFLUX}/parallel_turboflux.cpp
     ${PARALLEL_GRAPHFLOW}/parallel_graphflow.cpp
     ${PARALLEL_GRAPHFLOW}/taskflow_updates.cpp
+    ${PARALLEL_CALIG}/parallel_calig_class.cpp
+    ${PARALLEL_NEWSP}/newsp_adapter.cpp
     # ${PARALLEL_NEWSP}/parallel_newsp.cpp
 
     ${GRAPH}/graph.cpp
@@ -101,6 +79,11 @@ set(SRC_FILES
     # core/FindMatchesKernel_simplified.cpp
     core/inner_executor/inner_executor.cpp
     core/inter_executor/inter_executor.cpp
+
+    core/gpu/gpu_classifier.cu
+    core/gpu/gpu_candidate_filter.cu
+    core/gpu/gpu_search.cu
+    core/gpu/gpu_bfs_search.cu
 )
 
 # -----------------------------
@@ -108,18 +91,27 @@ set(SRC_FILES
 # -----------------------------
 add_executable(csm ${SRC_FILES})
 
+target_include_directories(csm PRIVATE
+    ${CMAKE_SOURCE_DIR}
+    ${CMAKE_SOURCE_DIR}/external
+)
+
+target_compile_options(csm PRIVATE
+    $<$<COMPILE_LANGUAGE:CXX>:-O3>
+    $<$<COMPILE_LANGUAGE:CXX>:-Wall>
+    $<$<COMPILE_LANGUAGE:CXX>:-Wno-unused-command-line-argument>
+    $<$<COMPILE_LANGUAGE:CUDA>:-O3>
+)
+
 # -----------------------------
 # 8. Link libraries
 # -----------------------------
 target_link_libraries(csm PRIVATE 
-    tbb
-    pthread
+    TBB::tbb
     OpenMP::OpenMP_CXX
+    pthread
+    CUDA::cudart
 )
-
-# Set rpath so runtime can find Intel OpenMP libraries
-set(INTEL_OPENMP_LIB_DIR ${INTEL_COMPILER_ROOT}/lib)
-target_link_options(csm PRIVATE "-Wl,-rpath,${INTEL_OPENMP_LIB_DIR}")
 
 # -----------------------------
 # 9. Standalone CaLiG executable
@@ -133,8 +125,6 @@ target_link_libraries(parallel_calig PRIVATE
     OpenMP::OpenMP_CXX
 )
 
-target_link_options(parallel_calig PRIVATE "-Wl,-rpath,${INTEL_OPENMP_LIB_DIR}")
-
 
 add_executable(calig
     ${MATCH}/CaLiG/calig.cpp
@@ -144,8 +134,6 @@ target_link_libraries(calig PRIVATE
     pthread
     OpenMP::OpenMP_CXX
 )
-
-target_link_options(calig PRIVATE "-Wl,-rpath,${INTEL_OPENMP_LIB_DIR}")
 
 
 
@@ -176,8 +164,6 @@ target_link_libraries(parallel_newsp PRIVATE
     pthread
     OpenMP::OpenMP_CXX
 )
-
-target_link_options(parallel_newsp PRIVATE "-Wl,-rpath,${INTEL_OPENMP_LIB_DIR}")
 
 
 ### -----------------------------
