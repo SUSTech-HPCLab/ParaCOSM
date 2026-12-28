@@ -19,15 +19,17 @@ bash "$run" rep
 bash "$run" long
 bash "$run" report
 bash "$run" adverse
+bash "$run" extras
+bash "$run" report
 ```
 
 setup 复用[上轮构建](../safe-update-cross/run.sh)和原始输入、缓存、分类、查询目录的校验。初始对象来自 0bbce27。再用 [link-eval](link-eval) 为两个可执行文件都换入 b1da6c8 的 inter_executor.cpp 和 parallel_graphflow.cpp 对象。与 b1da6c8 对比，CSM 中其余有差异的翻译单元只有 safe_updates.cpp。goldf 使用 b1da6c8 对应的 candidate.cpp，switchf 使用 [engine.txt](engine.txt) 锁定的源文件。两者都以 [runfast.cpp](../safe-update-cross/runfast.cpp) 代替命令行 main。两版 CLI 也保留，便于检查。通过 [本次摘要](adaptive.sha256) 核对输入源码。编译选项中的调试路径等会使重新生成的二进制摘要不同。脚本创建自己的校验文件并在后续执行时检查。
 
 原始图的顶点、邻接和整条更新流先恢复为独立、可修改的图。Preprocessing 后才开始增量计时，包含分类、在线试跑、图写入和归并。限时对准整个增量调用。秒数记录在 cap 列，limit=0 表示完整更新流。每次更新结果上限用 UINT_MAX。逐次调用另记进程 wall，包含图恢复。只把进程已发出 READY 且因定时器退出的情形记为 timeout。错误返回、外层 watchdog 或答案不一致均会导致验证失败。
 
-[启动器](../safe-update-cross/screen.py) 按查询排名和路径散列轮转分配四条通道。同一文件的版本和线程数组合在同一通道串行交替执行，第二轮反转顺序。每条通道从插槽 0、2、4、6 之一开始。16 线程占单插槽 16 个物理核，32 线程跨相邻两个插槽各用 16 个核。每个插槽的 CPU 编号取 48 倍插槽序号加上 0、2、…、30。主矩阵和复测不同时运行。开发与消融阶段部分验证在其余核并行，仍可能竞争内存带宽。机器为共享环境，没有锁定频率。
+[启动器](../safe-update-cross/screen.py) 按查询排名和路径散列轮转分配四条通道。同一文件的版本和线程数组合在同一通道串行交替执行，第二轮反转顺序。每条通道从插槽 0、2、4、6 之一开始。16 线程占单插槽 16 个物理核，32 线程跨相邻两个插槽各用 16 个核。每个插槽的 CPU 编号取 48 倍插槽序号加上 0、2、…、30。主矩阵和复测不同时运行。开发与消融阶段部分验证在其余核并行。主矩阵中有一次后续原型的短时编译，限制在每隔一个插槽的最后一颗备用物理核。均可能竞争内存带宽。机器为共享环境，没有锁定频率。
 
-[矩阵脚本](matrix.py) 将 0–99 的排名分成 6 段，每段后先核验再发布 main.csv。第二轮和第三轮使用原来排名 10–29 一段的通道分配，rep.csv 包含对应的第一轮。长限时单独输出 rtlong.csv。运行中断后可重新执行同一阶段，完成文件会按可执行文件和输入摘要复用。独立重复整套实验时请使用新的 WORK。试验记录在 WORK/exp，各组 CSV 在 WORK，汇总写到 WORK/report。adverse 要求 report 已生成，用主对照的标记名单进行独立复测。重复测量不覆盖第一次成绩。
+[矩阵脚本](matrix.py) 将 0–99 的排名分成 6 段，每段后先核验再发布 main.csv。第二轮和第三轮使用原来排名 10–29 一段的通道分配，rep.csv 包含对应的第一轮。长限时单独输出 rtlong.csv。运行中断后可重新执行同一阶段，完成文件会按可执行文件和输入摘要复用。独立重复整套实验时请使用新的 WORK。试验记录在 WORK/exp，各组 CSV 在 WORK，汇总写到 WORK/report。adverse 要求 report 已生成，用主对照的标记名单进行独立复测。extras 使用相同名单执行补充试验。第二次 report 包括这些对照。重复测量不覆盖第一次成绩。
 
 ## 只重算已发布结果
 

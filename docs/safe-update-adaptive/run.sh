@@ -16,6 +16,8 @@ if [[ "$stage" == setup ]];then
     cp "$here"/{ablate,adapt_stats,adapt_export,control,matrix,trace_table,graph_checks,check_retries}.py .
     cp "$here"/{tests-adaptive,stress-tests,controls-adaptive,link-eval,engine.txt} .
     cp "$here/pilot/azfirst.csv" .
+    cp "$here"/{follow,dispatch.py,sensitivity.py,rescue.py} .
+    chmod +x follow
     cp "$cross/regressions.csv" .
     chmod +x tests-adaptive stress-tests controls-adaptive link-eval
     python3 ablate.py
@@ -33,6 +35,14 @@ case "$stage" in
     main|rep|long) python3 matrix.py "$stage" ;;
     az|ls|prior) ./controls-adaptive "$stage" ;;
     adverse) cp report/regressions.csv adaptive_flags.csv; ./controls-adaptive adverse ;;
+    extras)
+        ./follow build
+        ./follow test | tee follow-tests.txt
+        ./follow outlier
+        ./follow rescue
+        ./follow margin
+        ./follow dispatch
+        ;;
     report) python3 "$here/report.py" --data . --out report ;;
     *) echo "Unknown stage $stage" >&2; exit 2 ;;
 esac

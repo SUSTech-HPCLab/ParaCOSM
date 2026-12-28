@@ -85,6 +85,10 @@ with TemporaryDirectory() as tmp:
         if (data / "rtlong.csv").exists():
             export("rtlong.csv", "long_", 12, 10, 1, 60)
         reg.report("")
+        flags = Path("repeat_regressions.csv")
+        if flags.exists() and not flags.read_text().strip():
+            header = Path("regressions.csv").read_text().splitlines()[0]
+            flags.write_text(header.removesuffix(",repeat_flag") + "\n")
         s.save("intervals.csv", u.intervals(list(s.read("pairs.csv"))))
         render("tables.py")
         render("dashboard.py")
@@ -97,3 +101,15 @@ with TemporaryDirectory() as tmp:
     for f in Path(".").iterdir():
         if f.is_file() and not f.is_symlink() and f.name != "trials.csv":
             shutil.copyfile(f, out / f.name)
+    os.chdir(cross)
+
+if data != out:
+    shutil.copyfile(data / "engine.txt", out / "engine.txt")
+for module in ["diagnostics.py", "follow_report.py"]:
+    if module == "follow_report.py" and not (data / "rtadverse.csv").is_file():
+        continue
+    subprocess.run(
+        [sys.executable, str(here / module), "--cross", str(cross), "--data", str(data), "--out", str(out)],
+        check=True,
+    )
+subprocess.run([sys.executable, str(here / "scaling_view.py"), str(out)], check=True)
