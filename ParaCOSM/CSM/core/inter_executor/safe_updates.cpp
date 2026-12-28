@@ -1,6 +1,7 @@
 #include "core/inter_executor/inter_executor.h"
 #include "matching_executor/Parallel_GraphFlow/parallel_graphflow.h"
 #include <algorithm>
+#include <cmath>
 #include <array>
 #include <bit>
 #include <tuple>
@@ -98,11 +99,108 @@ void largePages(uint *data, size_t n) {
 #endif
 }
 
+// Keep the original graph and query labels for Classify and writeback.
+// When the alphabet is wide, map distinct query labels injectively into
+// the existing small-label engine. One additional code covers all other
+// data labels. It can never satisfy a query vertex.
+struct Projection {
+    Graph pattern;
+    std::vector<uint> codes;
+    uint width = 0;
+    Projection(const Graph &g, const Graph &q, bool labelled, size_t threads) {
+        if (labelled || g.NumELabels() > 1 || q.NumELabels() > 1 ||
+            g.NumVLabels() <= 16 || g.NumVLabels() > 65536)
+            return;
+        std::vector<uint> map(g.NumVLabels(), NOT_EXIST);
+        uint n = 0;
+        for (auto l : q.vlabels_) {
+            if (l >= map.size())
+                return;
+            if (map[l] == NOT_EXIST)
+                map[l] = n++;
+        }
+        if (n >= 16)
+            return;
+        width = n + 1;
+        pattern = q;
+        for (auto &l : pattern.vlabels_)
+            l = map[l];
+        for (auto &l : map)
+            if (l == NOT_EXIST)
+                l = n;
+        codes.resize(g.NumVertices());
+#pragma omp parallel for schedule(static) num_threads(threads)
+        for (size_t v = 0; v < codes.size(); ++v)
+            codes[v] = g.vlabels_[v] == NOT_EXIST ? n : map[g.vlabels_[v]];
+    }
+};
+
+// A run is identified by the neighbour label AND the edge label.
+// Number runs independently for each source label, so the footprint
+// depends on the widest query role, not the size of the label product.
+struct EdgeRuns {
+    size_t vl = 0, el = 0;
+    std::vector<uint8_t> table;
+    std::vector<uint> width;
+    uint maxWidth = 0;
+    struct Role {
+        uint32_t adjacent = 0, need = 0;
+        std::array<uint8_t, 32> slot{};
+    };
+    std::array<Role, 32> roles{};
+    std::array<uint, 32> conflict{}, siblings{};
+    std::array<uint, 17> edge{};
+    uint32_t all = 0;
+    std::vector<std::pair<uint, uint>> anchors;
+    EdgeRuns(const Graph &g, const Graph &q, bool labelled) {
+        if (!labelled && g.NumELabels() <= 1 && q.NumELabels() <= 1)
+            return;
+        vl = g.NumVLabels();
+        el = q.NumELabels();
+        if (!vl || vl > 256 || !el || el > 65536 / (vl * vl))
+            return;
+        table.resize(vl * vl * el);
+        width.resize(vl);
+        for (uint v = 0; v < q.NumVertices(); ++v) {
+            const auto &ids = q.GetNeighbors(v), &edges = q.GetNeighborLabels(v);
+            for (size_t i = 0; i < ids.size(); ++i) {
+                const auto x = q.vlabels_[v], y = q.vlabels_[ids[i]];
+                if (x >= vl || y >= vl || edges[i] >= el) {
+                    maxWidth = 0;
+                    return;
+                }
+                auto &c = table[(edges[i] * vl + x) * vl + y];
+                if (!c) {
+                    if (width[x] >= 16) {
+                        maxWidth = 0;
+                        return;
+                    }
+                    c = ++width[x];
+                    maxWidth = std::max(maxWidth, width[x]);
+                }
+                if (vl == 1) {
+                    all |= 1u << v;
+                    roles[v].adjacent |= 1u << ids[i];
+                    roles[v].slot[ids[i]] = c;
+                    auto &need = roles[v].need;
+                    uint bit = 1u << (c - 1);
+                    need |= bit | ((need & bit) << 16);
+                    edge[c] = edges[i];
+                }
+            }
+        }
+    }
+    uint code(uint x, uint y, uint e) const {
+        return e >= el ? 0 : table[(e * vl + x) * vl + y];
+    }
+};
+
 // Label runs are a view of the CURRENT graph. Only the endpoints changed by
 // AddEdge can need rebuilding in mutable mode. The parallel mode
 // reads an immutable copy, independent of physical adjacency writeback.
 struct Rows {
     const Graph &data;
+    const std::vector<uint> &labels;
     const size_t stride, vertices;
     const bool by_label;
     std::unique_ptr<uint[]> offsets;
@@ -110,11 +208,17 @@ struct Rows {
     std::unique_ptr<uint[]> targets;
     std::unique_ptr<uint32_t[]> masks;
 
+    const EdgeRuns *const runs;
+    const bool skipOther;
     static constexpr size_t span = 1024;
     std::vector<size_t> blocks;
-    explicit Rows(const Graph &g, const Graph &query, bool mutable_rows, size_t threads, bool labelled_updates)
-        : data(g), stride(g.NumVLabels() <= 16 ? g.NumVLabels() + 1 : 2), vertices(g.NumVertices()),
-          by_label(g.NumVLabels() <= 16), offsets(new uint[stride * vertices]) {
+    explicit Rows(const Graph &g, const Graph &query, bool mutable_rows, size_t threads, bool labelled_updates,
+                  const Projection *projection = nullptr, const EdgeRuns *typed = nullptr)
+        : data(g), labels(projection ? projection->codes : g.vlabels_),
+          stride(typed ? typed->maxWidth + 2 : projection ? projection->width + 1 :
+                 g.NumVLabels() <= 16 ? g.NumVLabels() + 1 : 2),
+          vertices(g.NumVertices()), by_label(projection || g.NumVLabels() <= 16), offsets(new uint[stride * vertices]),
+          runs(typed), skipOther((typed || projection) && !std::getenv("PCSM_SAFE_VERIFY")) {
         // Reserve slots by endpoint count only. The end offset of each run
         // advances exclusively from the current graph after an actual AddEdge.
         if (g.updates_vec_.size() > std::numeric_limits<uint>::max() / 2)
@@ -139,7 +243,8 @@ struct Rows {
             for (size_t k = 0; k < blocks.size(); ++k) {
                 size_t n = 0;
                 for (size_t v = k * span; v < std::min(vertices, (k + 1) * span); ++v)
-                    n += g.GetDegree(v);
+                    if (!skipOther || usedSource(v))
+                        n += g.GetDegree(v);
                 blocks[k] = n;
             }
             for (auto &block : blocks) {
@@ -170,10 +275,39 @@ struct Rows {
         if (query.NumELabels() > 1 || data.NumELabels() > 1 ||
             labelled_updates)
             edge_labels.reset(new uint[used]);
-        if (!mutable_rows && by_label && !edge_labels && query.NumEdges() > query.NumVertices())
+        if (runs || (!mutable_rows && by_label && !edge_labels && query.NumEdges() > query.NumVertices()))
             masks.reset(new uint32_t[vertices]);
     }
     bool grouped() const { return by_label; }
+    bool usedSource(uint v) const {
+        return runs ? labels[v] < runs->vl && runs->width[labels[v]] : labels[v] != stride - 2;
+    }
+    void fillTyped(uint v, const std::vector<uint> &ids) {
+        auto off = offsets.get() + stride * v;
+        const auto &edges = data.GetNeighborLabels(v);
+        std::array<uint, 17> freq{}, pos{};
+        auto bucket = [&](size_t j) { return runs->code(labels[v], labels[ids[j]], edges[j]); };
+        for (size_t j = 0; j < ids.size(); ++j)
+            ++freq[bucket(j)];
+        if (skipOther)
+            freq[0] = 0;
+        uint32_t mask = 0;
+        for (uint i = 0; i + 1 < stride; ++i) {
+            pos[i] = off[i];
+            off[i + 1] = off[i] + freq[i];
+            if (i)
+                mask |= (uint32_t(freq[i] > 0) | (uint32_t(freq[i] > 1) << 16)) << (i - 1);
+        }
+        masks[v] = mask;
+        for (size_t j = 0; j < ids.size(); ++j) {
+            const auto b = bucket(j);
+            if (!b && skipOther)
+                continue;
+            const auto p = pos[b]++;
+            targets[p] = ids[j];
+            edge_labels[p] = edges[j];
+        }
+    }
     void buildBlock(size_t k, const std::vector<std::vector<uint>> &adj) {
         size_t pos = blocks[k];
         for (size_t v = k * span; v < std::min(vertices, (k + 1) * span); ++v) {
@@ -181,10 +315,20 @@ struct Rows {
             if (v + 16 < std::min(vertices, (k + 1) * span))
                 __builtin_prefetch(adj[v + 16].data());
 #endif
+            if (skipOther && !usedSource(v)) {
+                if (masks)
+                    masks[v] = 0;
+                continue;
+            }
             const auto &ids = adj[v];
             offsets[stride * v] = pos;
-            fill(v, ids);
-            pos += ids.size();
+            if (runs) {
+                fillTyped(v, ids);
+                pos = offsets[stride * v + stride - 1];
+            } else {
+                fill(v, ids);
+                pos += ids.size();
+            }
         }
     }
     void refresh(uint v) {
@@ -207,7 +351,7 @@ struct Rows {
         }
         std::array<uint, 16> freq{};
         for (uint w : ids)
-            ++freq[data.vlabels_[w]];
+            ++freq[labels[w]];
         std::array<uint, 16> pos{};
         for (size_t i = 1; i < stride; ++i) {
             off[i] = freq[i - 1] + off[i - 1];
@@ -222,15 +366,15 @@ struct Rows {
         }
         if (!edge_labels) {
             for (uint w : ids)
-                targets[pos[data.vlabels_[w]]++] = w;
+                targets[pos[labels[w]]++] = w;
             return;
         }
-        const auto &labels = data.GetNeighborLabels(v);
+        const auto &edgeTypes = data.GetNeighborLabels(v);
         for (size_t k = 0; k < ids.size(); ++k) {
             const uint w = ids[k];
-            const auto j = pos[data.vlabels_[w]]++;
+            const auto j = pos[labels[w]]++;
             targets[j] = w;
-            edge_labels[j] = labels[k];
+            edge_labels[j] = edgeTypes[k];
         }
     }
     std::span<const uint> neighbors(uint v, uint label) const {
@@ -572,15 +716,41 @@ struct Delta {
         uint to, edge, next, label;
     };
     std::unique_ptr<Link[]> links;
+    // Contiguous same-edge runs in an incoming list. Each skip points
+    // to the first *older* link outside that run. No visibility test.
+    struct Run { uint next, count; };
+    std::unique_ptr<Run[]> runs;
+    void indexRuns(uint p) {
+        while (p != none) {
+            uint first = p, count = 0;
+            do {
+                p = links[p].next;
+                ++count;
+            } while (p != none && links[p].edge == links[first].edge);
+            for (uint j = first; j != p; j = links[j].next)
+                runs[j] = {p, count--};
+        }
+    }
     std::unique_ptr<uint[]> scratch;
     // Keep all immutable boundary snapshots in a single contiguous arena.
     std::unique_ptr<uint[]> snapshots;
     std::vector<uint *> seeds;
+    // On sparse streams, each touched vertex already owns a unique
+    // terminal link in scratch. Use its index plus one as the row slot.
+    // Untouched vertices share slot zero (none + 1 wraps to zero).
+    // The slot identifies a vertex only. Visibility still follows the
+    // private list head advanced in exact stream order.
+    bool sparse = false;
     // Links are stored in pairs, in stream order. Walk each row backwards
     // during initialization only, recording the incoming list head
     // at each partition boundary. Searches only follow published heads.
     void seedRow(uint v, size_t band) {
         auto p = scratch[v];
+        if (sparse) {
+            if (p == none)
+                return;
+            v = p + 1;
+        }
         for (size_t k = seeds.size(); k; --k) {
             while (p != none && p >= 2 * k * band)
                 p = links[p].next;
@@ -692,6 +862,80 @@ struct Delta {
         }
     }
 };
+
+// Full-stream support is a necessary condition, never proof of a
+// visible edge. Refine role domains by one-hop constraints before
+// publishing them. No worker observes a partially refined domain.
+void refine(Rows &rows, const Delta &delta, EdgeRuns &types, size_t threads) {
+    auto n = rows.vertices;
+    auto &roles = types.roles;
+    std::unique_ptr<uint[]> next(new uint[n]);
+    std::vector<std::array<uint, 32>> conflicts(threads);
+#pragma omp parallel num_threads(threads)
+    {
+#pragma omp for schedule(static)
+        for (uint v = 0; v < n; ++v) {
+            const auto have = rows.masks[v];
+            uint possible = 0;
+            if (have)
+                for (uint mask = types.all; mask; mask &= mask - 1) {
+                    uint i = std::countr_zero(mask);
+                    if ((have & roles[i].need) == roles[i].need)
+                        possible |= 1u << i;
+                }
+            rows.masks[v] = possible;
+        }
+        for (int pass = 0; pass < 2; ++pass) {
+#pragma omp for schedule(dynamic, 2048)
+            for (uint v = 0; v < n; ++v) {
+                auto choices = rows.masks[v];
+                if (!choices) {
+                    next[v] = 0;
+                    continue;
+                }
+                std::array<uint, 17> supports{};
+                for (uint c = 1; c <= types.maxWidth; ++c)
+                    for (auto w : rows.neighbors(v, c))
+                        supports[c] |= rows.masks[w];
+                for (auto p = delta.scratch[v]; p != Delta::none; p = delta.links[p].next) {
+                    const auto &link = delta.links[p];
+                    supports[types.code(0, 0, link.edge)] |= rows.masks[link.to];
+                }
+                for (uint mask = choices; mask; mask &= mask - 1) {
+                    uint i = std::countr_zero(mask);
+                    for (uint m = roles[i].adjacent; m; m &= m - 1) {
+                        const uint j = std::countr_zero(m);
+                        if (!(supports[roles[i].slot[j]] & (1u << j))) {
+                            choices &= ~(1u << i);
+                            break;
+                        }
+                    }
+                }
+                next[v] = choices;
+                if (pass == 1)
+                    for (uint m = choices; m; m &= m - 1)
+                        conflicts[omp_get_thread_num()][std::countr_zero(m)] |= choices;
+            }
+#pragma omp single
+            rows.masks.swap(next);
+        }
+    }
+    for (uint m = types.all; m; m &= m - 1) {
+        const uint i = std::countr_zero(m);
+        if (!std::has_single_bit(roles[i].adjacent))
+            continue;
+        const uint parent = std::countr_zero(roles[i].adjacent);
+        for (uint k = types.all; k; k &= k - 1) {
+            const uint j = std::countr_zero(k);
+            if (roles[j].adjacent == roles[i].adjacent &&
+                roles[j].slot[parent] == roles[i].slot[parent])
+                types.siblings[i] |= 1u << j;
+        }
+    }
+    for (auto &part : conflicts)
+        for (uint i = 0; i < 32; ++i)
+            types.conflict[i] |= part[i];
+}
 
 // A leaf can be counted once its parent and the other occurrences
 // of its label are bound. Pair two leaves of the same label so that
@@ -860,7 +1104,7 @@ void prepareSuffixes(Plan &plan, bool noMasks, bool packThree) {
         // Skip full prefixes. When three vertex IDs fit in the existing
         // two-word key, reserve the high bits for the middle vertex.
         const auto keys = std::popcount(deps);
-        if (keys <= (packThree && !noMasks ? 3 : 2) && d > 2u + keys) {
+        if (keys <= (packThree ? 3 : 2) && d > 2u + keys) {
             if (keys == 3)
                 step.keyC = std::countr_zero(deps & (deps - 1));
             step.keyA = deps ? std::countr_zero(deps) : 1;
@@ -924,6 +1168,79 @@ void closeComponents(const Graph &q, std::vector<uint> &order) {
 // The remaining vertices must form one degree-two path. Its endpoints
 // can touch the same prefix vertex (a ring through an articulation).
 // Plans with leaves may have been reordered by orderLeaves, so skip them.
+// Minimize the estimated number of distinct suffix keys over connected
+// orders. Two variables remain dependent if a query edge or a possible
+// injectivity conflict crosses the cut. A factored pendant group adds a
+// clique on its parents and the core vertices excluded by its label.
+void orderByWidth(const Graph &q, std::vector<uint> &order, uint keyLimit) {
+    const uint n = order.size();
+    if (n < 6 || n > 12)
+        return;
+    const uint anchor = (1u << order[0]) | (1u << order[1]);
+    uint core = anchor;
+    std::array<uint, 12> adj{}, deps{};
+    std::array<uint, 16> same{}, leaves{}, parents{};
+    for (uint u : order) {
+        const uint l = q.vlabels_[u];
+        if (l >= 16)
+            return;
+        for (auto v : q.GetNeighbors(u))
+            adj[u] |= 1u << v;
+        if (q.GetDegree(u) == 1 && !(anchor & (1u << u))) {
+            if (++leaves[l] > 2)
+                return;
+            parents[l] |= adj[u];
+        } else {
+            core |= 1u << u;
+            same[l] |= 1u << u;
+        }
+    }
+    for (uint u : order) {
+        deps[u] = adj[u] | same[q.vlabels_[u]];
+        for (uint l = 0; l < parents.size(); ++l)
+            if (parents[l] && ((parents[l] | same[l]) & (1u << u)))
+                deps[u] |= parents[l] | same[l];
+    }
+    std::array<int, 4096> cost;
+    std::array<uint8_t, 4096> take;
+    const uint free = core ^ anchor;
+    cost[core] = 0;
+    if (!free)
+        return;
+    uint set = free;
+    do {
+        set = (set - 1) & free;
+        uint mask = anchor | set;
+        uint rem = core ^ mask;
+        uint frontier = 0;
+        for (uint m = rem; m; m &= m - 1)
+            frontier |= deps[std::countr_zero(m)];
+        uint keys = std::popcount(frontier & set);
+        if (keys > keyLimit)
+            keys = std::popcount(set);
+        int best = std::numeric_limits<int>::max();
+        for (uint v : order) {
+            if (!(rem & (1u << v)) || !(adj[v] & mask))
+                continue;
+            const uint back = std::popcount(adj[v] & mask);
+            const int weight = (1 << std::min(2 * keys, 18u));
+            const int value = cost[mask | (1u << v)] + weight * (back > 1 ? 1 : 4);
+            if (value < best) {
+                best = value;
+                take[mask] = v;
+            }
+        }
+        cost[mask] = best;
+    } while (set);
+    auto before = order;
+    size_t d = 2;
+    for (uint m = anchor; m != core; m |= 1u << take[m])
+        order[d++] = take[m];
+    for (auto v : before)
+        if (!(core & (1u << v)))
+            order[d++] = v;
+}
+
 struct Tail {
     size_t start = 0;
     uint left = 0, right = 0;
@@ -1121,8 +1438,8 @@ struct LeafIndex {
         for (size_t v = k * Rows::span; v < end; ++v) {
             dst[v] = 0;
             // Sparse vertex IDs leave NOT_EXIST holes in the label array.
-            const uint parent = rows.data.vlabels_[v];
-            if (parent >= hot.size())
+            const uint parent = rows.labels[v];
+            if (parent >= hot.size() || (rows.skipOther && parent == rows.stride - 2))
                 continue;
             const uint label = hot[parent];
             if (label == Delta::none)
@@ -1158,14 +1475,15 @@ struct LeafIndex {
 // Borrow the packed adjacency for one probe. Keep its immutable pointers
 // and layout next to the DFS state. The owner outlives all borrowers.
 struct ReadRows {
-    const Graph &data;
+    const EdgeRuns *const runs;
+    const uint *const labels;
     const size_t stride;
     const uint *const offsets, *const targets, *const edge_labels;
     const uint32_t *const masks;
     const bool by_label;
     bool grouped() const { return by_label; }
     explicit ReadRows(const Rows &r)
-        : data(r.data), stride(r.stride), offsets(r.offsets.get()), targets(r.targets.get()),
+        : runs(r.runs), labels(r.labels.data()), stride(r.stride), offsets(r.offsets.get()), targets(r.targets.get()),
           edge_labels(r.edge_labels.get()), masks(r.masks.get()), by_label(r.grouped()) {}
     std::span<const uint> neighbors(uint v, uint label) const {
         auto off = offsets + stride * v + label;
@@ -1178,8 +1496,24 @@ struct ReadRows {
             return {};
         return neighbors(v, label);
     }
+    std::span<const uint> candidates(uint v, uint label, uint edge) const {
+        return runs ? neighbors(v, runs->code(labels[v], label, edge)) : range(v, label);
+    }
     // ptr always refers to an element of a range returned above.
     uint edgeLabel(const uint *ptr) const { return edge_labels ? edge_labels[ptr - targets] : 0; }
+};
+
+// The same query can benefit from different orders at different anchors.
+// Each sample is a real search on a previously unclaimed update. Only
+// the scheduling hint is shared. Counters never publish graph data.
+struct alignas(64) Trial {
+    std::atomic<uint> issued{0}, done{0};
+    std::atomic<uint64_t> sum[2]{};
+    std::atomic<int> choice{-1};
+    // Alternate 64 observations per order. Square-root time limits
+    // the influence of one preemption, and close calls retain the
+    // original order. A slow observer cannot block another worker.
+    static constexpr unsigned samples = 128;
 };
 
 struct Probe {
@@ -1193,8 +1527,14 @@ struct Probe {
     const size_t cap;
     const std::vector<Directions> &routes;
     static constexpr uint none = Delta::none;
-    uint *head;
+    struct Heads {
+        uint *data;
+        const uint *slots;
+        uint &operator[](uint v) const { return data[slots ? slots[v] + 1u : v]; }
+        const uint *address(uint v) const { return (slots ? slots : data) + v; }
+    } head;
     const Delta::Link *links;
+    const Delta::Run *runs;
     Path path{};
     const Tail *tails = nullptr;
     const Tail *tail = nullptr;
@@ -1202,7 +1542,7 @@ struct Probe {
     size_t total = 0;
     Probe(const Rows &rows, const std::vector<Plan> &plans, size_t cap,
           const std::vector<Directions> &routes, const Delta &delta, uint *heads)
-        : rows(rows), plans(plans), cap(cap), routes(routes), head(heads), links(delta.links.get()) {
+        : rows(rows), plans(plans), cap(cap), routes(routes), head{heads, delta.sparse ? delta.scratch.get() : nullptr}, links(delta.links.get()), runs(delta.runs.get()) {
         if (!routes.empty())
             table.reset(new Entry[65536]);
     }
@@ -1280,7 +1620,7 @@ struct Probe {
         return false;
     }
     bool has(uint u, uint v, uint l, uint label) const {
-        auto list = rows.range(u, label);
+        auto list = rows.candidates(u, label, l);
         if (list.size() >= 16 && work >= 128 && list.size() <= 32768 && rows.grouped() && !rows.edge_labels)
             return l == 0 && inHub(u, v, label);
         if (list.size() <= 12) {
@@ -1631,7 +1971,7 @@ struct Probe {
             return;
         }
         auto pivot = step.back.front();
-        auto candidates = rows.range(path[pivot.parent], step.label);
+        auto candidates = rows.candidates(path[pivot.parent], step.label, pivot.edge);
         if (candidates.empty() && head[path[pivot.parent]] == none)
             return;
         // Reuse both ranges when closing a cycle. On masked plans keep
@@ -1687,7 +2027,7 @@ struct Probe {
         }
         for (size_t i = 1; i < step.back.size(); ++i) {
             auto b = step.back[i];
-            auto alt = rows.range(path[b.parent], step.label);
+            auto alt = rows.candidates(path[b.parent], step.label, b.edge);
             if (alt.empty() && head[path[b.parent]] == none)
                 return;
             if (alt.size() < candidates.size()) {
@@ -1730,7 +2070,7 @@ struct Probe {
         };
         auto visit = [&](const uint &v) {
             if (Simple || (rows.edgeLabel(&v) == pivot.edge &&
-                (rows.grouped() || rows.data.vlabels_[v] == step.label)))
+                (rows.grouped() || rows.labels[v] == step.label)))
                 try_one(v);
         };
         // A final child of this candidate will read its offsets and
@@ -1741,7 +2081,7 @@ struct Probe {
                 while (candidates.size() >= 16) {
                     for (uint w : candidates.subspan(8, 8)) {
                         __builtin_prefetch(rows.offsets + rows.stride * w);
-                        __builtin_prefetch(head + w);
+                        __builtin_prefetch(head.address(w));
                     }
                     for (const uint &v : candidates.first(8)) {
                         visit(v);
@@ -1824,7 +2164,7 @@ struct Probe {
         std::unique_lock guard(p.lock, std::try_to_lock);
         if (!guard || !p.idle || p.offer)
             return false;
-        Branches job{plan, d, level + 1, pivot, candidates, path, tail, head, home};
+        Branches job{plan, d, level + 1, pivot, candidates, path, tail, head.data, home};
         // Snapshot under the lock. Later changes in idle count affect
         // only load balance, never which candidates belong to this job.
         job.fanout = 1 + p.idle;
@@ -1904,7 +2244,7 @@ struct Probe {
             work = 0;
             validSlots = 0;
             path = job.path;
-            head = job.head;
+            head.data = job.head;
             tail = job.tail;
             total = 0;
             borrower = true;
@@ -1990,7 +2330,7 @@ struct Probe {
                 if (i + 4 < next.size()) {
                     const auto future = next[i + 4];
                     __builtin_prefetch(rows.offsets + rows.stride * future + labels[Left ? k + 1 : k - 1]);
-                    __builtin_prefetch(head + future);
+                    __builtin_prefetch(head.address(future));
                 }
             }
 #endif
@@ -2077,11 +2417,15 @@ struct Probe {
     struct Start { unsigned index; bool reverse; };
     using Dispatch = std::array<std::vector<Start>, 256>;
     const Dispatch *dispatch = nullptr;
+    const Plan *alternative = nullptr;
+    Trial *trials = nullptr;
     // The low/high halves mark at least one/two neighbours per label.
     // Check the immutable rows first, then only links visible to this
     // worker. Passing is necessary, but DFS still checks every constraint.
     bool fits(uint v, uint32_t need) const {
         uint32_t have = rows.masks[v];
+        if (rows.runs)
+            return (have & need) == need;
         if ((have & need) == need)
             return true;
         for (uint p = head[v]; p != none; p = links[p].next) {
@@ -2092,7 +2436,7 @@ struct Probe {
     }
     size_t groupedSearch(const InsertUnit &edge) {
         total = 0;
-        auto key = rows.data.vlabels_[edge.id1] * 16 + rows.data.vlabels_[edge.id2];
+        auto key = rows.labels[edge.id1] * 16 + rows.labels[edge.id2];
         for (auto [index, reverse] : (*dispatch)[key]) {
             if (total >= cap)
                 break;
@@ -2103,11 +2447,175 @@ struct Probe {
                 continue;
             tail = tails ? tails + index : nullptr;
             validSlots = 0;
-            extend(plans[index], 2);
+            if (!alternative || alternative[index].empty()) {
+                extend(plans[index], 2);
+                continue;
+            }
+            auto &trial = trials[index];
+            int choice = trial.choice.load(std::memory_order_relaxed);
+            if (choice >= 0) {
+                extend(choice ? alternative[index] : plans[index], 2);
+                continue;
+            }
+            const auto k = trial.issued.fetch_add(1, std::memory_order_relaxed);
+            if (k >= Trial::samples) {
+                extend(plans[index], 2);
+                continue;
+            }
+            const auto begin = Clock::now();
+            extend(k % 2 ? alternative[index] : plans[index], 2);
+            const auto ns = std::chrono::duration_cast<std::chrono::nanoseconds>(Clock::now() - begin).count();
+            trial.sum[k % 2].fetch_add(std::sqrt(std::max<int64_t>(ns, 0)), std::memory_order_relaxed);
+            if (trial.done.fetch_add(1, std::memory_order_acq_rel) + 1 == Trial::samples)
+                trial.choice.store(trial.sum[1].load() * 21 < trial.sum[0].load() * 20, std::memory_order_relaxed);
+        }
+        return total;
+    }
+    // With a single vertex label, degree skew is mostly determined
+    // by edge type. Choose the narrowest visible typed list at each
+    // prefix rather than expanding a hub in a fixed plan order.
+    uint degree(uint v, uint slot) const {
+        auto n = rows.neighbors(v, slot).size();
+        const auto edge = rows.runs->edge[slot];
+        for (uint p = head[v]; p != none; p = runs[p].next)
+            if (links[p].edge == edge)
+                n += runs[p].count;
+        return n;
+    }
+    bool adjacent(uint u, uint v, uint slot) const {
+        if (degree(u, slot) > degree(v, slot))
+            std::swap(u, v);
+        return has(u, v, rows.runs->edge[slot], 0);
+    }
+    void typedDfs(uint32_t bound, uint32_t pending) {
+        const auto &types = *rows.runs;
+        // Residual components can multiply when neither an edge nor
+        // a possible injectivity conflict connects their domains.
+        if (std::popcount(pending) > 2) {
+            uint part = 0, todo = pending & (0u - pending);
+            while (todo) {
+                const uint i = std::countr_zero(todo);
+                part |= 1u << i;
+                todo |= (types.roles[i].adjacent | types.conflict[i]) & pending;
+                todo &= ~part;
+            }
+            if (part != pending) {
+                const auto before = total;
+                typedDfs(bound, part);
+                const auto factor = total - before;
+                if (!factor)
+                    return;
+                total = before;
+                typedDfs(bound, pending ^ part);
+                const auto added = total - before;
+                total = added > (cap - before) / factor ? cap : before + added * factor;
+                return;
+            }
+        }
+        uint best = none, pivot = 0, role = 0, slot = 0;
+        for (uint mask = bound; mask; mask &= mask - 1) {
+            uint i = std::countr_zero(mask);
+            const auto &a = types.roles[i];
+            for (uint todo = a.adjacent & pending; todo; todo &= todo - 1) {
+                const uint j = std::countr_zero(todo);
+                const auto n = degree(path[i], a.slot[j]);
+                if (!n)
+                    return;
+                // Identical pendant siblings use a falling factorial.
+                // Only factor if no other pending role can take a
+                // sibling candidate, even in the full graph.
+                const uint siblings = types.siblings[j] & pending;
+                if (siblings && !(types.conflict[j] & (pending ^ siblings))) {
+                    size_t available = n;
+                    for (uint m = bound & types.conflict[j] & ~(1u << i); m; m &= m - 1)
+                        available -= adjacent(path[i], path[std::countr_zero(m)], a.slot[j]);
+                    if (available < unsigned(std::popcount(siblings)))
+                        return;
+                    size_t factor = 1;
+                    for (uint m = siblings; m && factor < cap; m &= m - 1) {
+                        factor = factor > cap / available ? cap : factor * available;
+                        --available;
+                    }
+                    if (pending == siblings) {
+                        total += std::min(cap - total, factor);
+                        return;
+                    }
+                    const auto before = total;
+                    typedDfs(bound, pending ^ siblings);
+                    const auto added = total - before;
+                    total = added > (cap - before) / factor ? cap : before + added * factor;
+                    return;
+                }
+                if (n < best) {
+                    best = n;
+                    pivot = i;
+                    role = j;
+                    slot = a.slot[j];
+                }
+            }
+        }
+        const uint u = path[pivot];
+        const auto &r = types.roles[role];
+        const auto other = r.adjacent & bound & ~(1u << pivot);
+        const auto remaining = pending ^ (1u << role);
+        if (!remaining && !other) {
+            for (uint mask = bound & ~(1u << pivot); mask; mask &= mask - 1)
+                best -= adjacent(u, path[std::countr_zero(mask)], slot);
+            total += std::min<size_t>(cap - total, best);
+            return;
+        }
+        auto visit = [&](uint v) {
+            if (!(rows.masks[v] & (1u << role)))
+                return;
+            for (uint mask = bound; mask; mask &= mask - 1)
+                if (path[std::countr_zero(mask)] == v)
+                    return;
+            for (uint mask = other; mask; mask &= mask - 1) {
+                const auto j = std::countr_zero(mask);
+                if (!adjacent(path[j], v, r.slot[j]))
+                    return;
+            }
+            if (!remaining)
+                ++total;
+            else {
+                path[role] = v;
+                typedDfs(bound | (1u << role), remaining);
+            }
+        };
+        for (uint v : rows.neighbors(u, slot)) {
+            visit(v);
+            if (total >= cap)
+                return;
+        }
+        for (uint p = head[u]; p != none;) {
+            if (links[p].edge == types.edge[slot]) {
+                visit(links[p].to);
+                if (total >= cap)
+                    return;
+                p = links[p].next;
+            } else
+                p = runs[p].next;
+        }
+    }
+    size_t typedSearch(const InsertUnit &e) {
+        total = 0;
+        const auto &types = *rows.runs;
+        for (auto [a, b] : types.anchors) {
+            if (types.edge[types.roles[a].slot[b]] != e.label)
+                continue;
+            for (int flip = 0; flip < 2 && total < cap; ++flip) {
+                path[a] = flip ? e.id2 : e.id1;
+                path[b] = flip ? e.id1 : e.id2;
+                const auto bound = (1u << a) | (1u << b);
+                if ((rows.masks[path[a]] & (1u << a)) && (rows.masks[path[b]] & (1u << b)))
+                    typedDfs(bound, types.all ^ bound);
+            }
         }
         return total;
     }
     size_t search(const InsertUnit &edge) {
+        if (runs)
+            return typedSearch(edge);
         total = 0;
         // Fix the anchor in the mapping, without inserting it. In an
         // injective match no other query edge can use that same pair.
@@ -2118,8 +2626,10 @@ struct Probe {
             for (int flip = 0; flip < 2 && total < cap; ++flip) {
                 path[0] = flip ? edge.id2 : edge.id1;
                 path[1] = flip ? edge.id1 : edge.id2;
-                if (rows.data.vlabels_[path[0]] != plan[0].label ||
-                    rows.data.vlabels_[path[1]] != plan[1].label)
+                if (rows.labels[path[0]] != plan[0].label ||
+                    rows.labels[path[1]] != plan[1].label)
+                    continue;
+                if (rows.runs && (!fits(path[0], plan[0].need) || !fits(path[1], plan[1].need)))
                     continue;
                 if (routes.empty() || !joinPath<false>(plan.size() - 2, routes[i], path[0], path[1], 0))
                     extend(plan, 2);
@@ -2145,9 +2655,10 @@ void InterExecutor::SafeUpdates(size_t& edges, size_t& changed, size_t& positive
     // Validate the stream once, including the edge-label summary used
     // by Rows. Never dereference an invalid endpoint, even on a bad stream.
     bool invalid = false, missing = false, loops = false, labelled = false;
+    uint64_t inputTypes = 0;
     const auto nv = data_graph_.NumVertices();
     const auto &vertex_labels = data_graph_.vlabels_;
-#pragma omp parallel for if(mode == "safe_parallel" && stream.size() >= 8192) num_threads(threads) schedule(static) reduction(|| : invalid, missing, loops, labelled)
+#pragma omp parallel for if(mode == "safe_parallel" && stream.size() >= 8192) num_threads(threads) schedule(static) reduction(|| : invalid, missing, loops, labelled) reduction(| : inputTypes)
     for (size_t i = 0; i < stream.size(); ++i) {
         const auto &e = stream[i];
         if (e.type != 'e' || !e.is_add) {
@@ -2158,6 +2669,7 @@ void InterExecutor::SafeUpdates(size_t& edges, size_t& changed, size_t& positive
             missing = true;
         loops |= e.id1 == e.id2;
         labelled |= e.label != 0;
+        inputTypes |= uint64_t{1} << (e.label & 63);
     }
     if (invalid)
         throw std::invalid_argument("safe modes require edge insertions");
@@ -2167,19 +2679,39 @@ void InterExecutor::SafeUpdates(size_t& edges, size_t& changed, size_t& positive
         if (loops)
             throw std::invalid_argument("safe_parallel requires a loop-free insertion stream");
         auto t0 = Clock::now();
-        Rows rows(data_graph_, gf->query_, false, threads, labelled);
+        // This hash may collide. Only disjoint sets establish that
+        // every update is safe, including labels introduced by the stream.
+        uint64_t queryTypes = 0;
+        for (uint v = 0; v < gf->query_.NumVertices(); ++v)
+            for (uint l : gf->query_.GetNeighborLabels(v))
+                queryTypes |= uint64_t{1} << (l & 63);
+        if (!(inputTypes & queryTypes) && !std::getenv("PCSM_SAFE_VERIFY") && !stream.empty()) {
+            if (const char *path = std::getenv("PCSM_SAFE_TRACE"); path && !std::ofstream(path))
+                throw std::runtime_error("cannot open PCSM_SAFE_TRACE");
+            edges = stream.size();
+            std::cout << "Parallel applied=0 active=0 min_jobs=0 max_jobs=0 jobs=0 head_loads=0"
+                      << " partitions=0 advances=0 splits=0 shared=0 stolen=0 nested=0 nested_candidates=0"
+                      << " relayed=0 max_level=0 remote_candidates=0 remote_borrows=0 domains=0"
+                      << " replica_bytes=0 remote_loads=0 writers=0 search=0 write=0 span_ms=0 begin_ms=0 end_ms=0"
+                      << " algorithm=empty init=0 pipeline=0 tail=0\n";
+            return;
+        }
+        Projection projection(data_graph_, gf->query_, labelled, threads);
+        const auto &query = projection.width ? projection.pattern : gf->query_;
+        EdgeRuns types(data_graph_, query, labelled);
+        Rows rows(data_graph_, query, false, threads, labelled, projection.width ? &projection : nullptr,
+                  types.maxWidth ? &types : nullptr);
         // Keep the leaf factorization's original core order. A pendant
         // path can look small to the component heuristic even when it
         // opens a large product before the cyclic constraints are bound.
-        const auto &query = gf->query_;
         bool closeCycles = query.NumEdges() > query.NumVertices() && rows.grouped() && !rows.edge_labels;
         for (uint v = 0; closeCycles && v < query.NumVertices(); ++v)
             closeCycles = query.GetDegree(v) >= 2;
         auto orders = gf->order_vs_;
         if (closeCycles)
             for (auto &order : orders)
-                closeComponents(gf->query_, order);
-        auto plans = makePlans(gf->query_, orders);
+                closeComponents(query, order);
+        auto plans = makePlans(query, orders);
         // All single-edge-label classifications depend only on the two
         // vertex labels. Use Classify itself to fill this small truth table.
         std::array<uint, 16> representative{};
@@ -2187,12 +2719,12 @@ void InterExecutor::SafeUpdates(size_t& edges, size_t& changed, size_t& positive
         const bool memoize = rows.grouped() && !rows.edge_labels;
         if (memoize) {
             for (size_t i = 0; i < plans.size(); ++i)
-                orderLeaves(plans[i], gf->query_, orders[i]);
+                orderLeaves(plans[i], query, orders[i]);
             size_t missing = rows.stride - 1;
             representative.fill(NOT_EXIST);
             for (uint v = 0; v < rows.vertices && missing; ++v) {
-                const auto label = data_graph_.vlabels_[v];
-                if (label < 16 && representative[label] == NOT_EXIST) {
+                const auto label = rows.labels[v];
+                if (label < 16 && vertex_labels[v] != NOT_EXIST && representative[label] == NOT_EXIST) {
                     representative[label] = v;
                     --missing;
                 }
@@ -2202,12 +2734,12 @@ void InterExecutor::SafeUpdates(size_t& edges, size_t& changed, size_t& positive
                     if (representative[a] != NOT_EXIST && representative[b] != NOT_EXIST)
                         safe_pair[a][b] = gf->Classify(representative[a], representative[b], 0);
         }
-        const auto routes = cyclePaths(gf->query_, rows, gf->order_vs_);
+        const auto routes = cyclePaths(query, rows, gf->order_vs_);
 
         std::vector<Tail> tails;
         if (closeCycles)
             for (const auto &order : orders)
-                tails.push_back(findTail(gf->query_, order, rows.stride - 1));
+                tails.push_back(findTail(query, order, rows.stride - 1));
         Probe::Dispatch dispatch;
         // Only unlabelled edges use this index. Include both orientations,
         // even if the endpoint labels coincide. The anchor itself has not
@@ -2236,6 +2768,38 @@ void InterExecutor::SafeUpdates(size_t& edges, size_t& changed, size_t& positive
                     dispatch[16 * b + a].push_back({i, true});
                 }
             }
+        std::vector<Plan> alternatives;
+        std::unique_ptr<Trial[]> trials;
+        if (indexed && !rows.masks && query.NumVertices() >= 6 && query.NumVertices() <= 12) {
+            auto other = orders;
+            for (auto &order : other)
+                orderByWidth(query, order, rows.vertices <= (1u << 21) ? 3 : 2);
+            if (other != orders) {
+                alternatives = makePlans(query, other);
+                trials.reset(new Trial[orders.size()]);
+                for (size_t i = 0; i < other.size(); ++i) {
+                    if (other[i] == orders[i]) {
+                        alternatives[i].clear();
+                        continue;
+                    }
+                    orderLeaves(alternatives[i], query, other[i]);
+                    prepareSuffixes(alternatives[i], true, rows.vertices <= (1u << 21));
+                }
+            }
+        }
+        // Necessary per-vertex requirements. Include the anchor because
+        // typed masks summarize the base plus the entire insertion stream.
+        if (rows.runs && types.vl != 1)
+            for (auto &plan : plans)
+                for (auto &step : plan)
+                    for (auto b : step.back) {
+                        auto mark = [&](Step &x, const Step &y) {
+                            const auto bit = 1u << (types.code(x.label, y.label, b.edge) - 1);
+                            x.need |= bit | ((x.need & bit) << 16);
+                        };
+                        mark(step, plan[b.parent]);
+                        mark(plan[b.parent], step);
+                    }
         std::vector<uint> selected;
         selected.reserve(stream.size());
         // Keep filtered positions in disjoint stream slices. Concatenating
@@ -2249,13 +2813,14 @@ void InterExecutor::SafeUpdates(size_t& edges, size_t& changed, size_t& positive
             size_t n = 0;
             for (size_t i = k * batch; i < std::min(stream.size(), (k + 1) * batch); ++i) {
 #if defined(__GNUC__) || defined(__clang__)
-                if (i + 24 < stream.size())
+                if (memoize && !projection.width && i + 24 < stream.size())
                     __builtin_prefetch(data_graph_.neighbors_[stream[i + 24].id1].data());
 #endif
                 const auto &e = stream[i];
                 const bool safe =
-                    memoize ? safe_pair[data_graph_.vlabels_[e.id1]][data_graph_.vlabels_[e.id2]]
-                            : gf->Classify(e.id1, e.id2, e.label);
+                    memoize ? safe_pair[rows.labels[e.id1]][rows.labels[e.id2]]
+                            : rows.runs ? !types.code(vertex_labels[e.id1], vertex_labels[e.id2], e.label)
+                                        : gf->Classify(e.id1, e.id2, e.label);
                 if (!safe) {
                     const auto &ns = data_graph_.neighbors_[e.id1];
                     if (!std::binary_search(ns.begin(), ns.end(), e.id2))
@@ -2276,7 +2841,12 @@ void InterExecutor::SafeUpdates(size_t& edges, size_t& changed, size_t& positive
         LeafIndex index;
         if (indexed && !rows.masks && selected.size() >= 16384)
             index.prepare(plans, rows);
-        delta.build(stream, data_graph_.vlabels_, threads, selected, rows, data_graph_.neighbors_, index);
+        if (rows.runs && types.vl == 1) {
+            delta.runs.reset(new Delta::Run[2 * selected.size()]);
+            for (const auto &order : orders)
+                types.anchors.emplace_back(order[0], order[1]);
+        }
+        delta.build(stream, rows.labels, threads, selected, rows, data_graph_.neighbors_, index);
         // Bound shared storage to at most eight head arrays. Give each partition
         // several workers and keep the start aligned to the queue grain.
         const size_t parts = std::clamp<size_t>(threads / 4, 1, 8);
@@ -2284,17 +2854,21 @@ void InterExecutor::SafeUpdates(size_t& edges, size_t& changed, size_t& positive
             std::max<size_t>(8192, ((selected.size() + parts * grain - 1) / (parts * grain)) * grain);
         // A few small snapshots do not amortize a parallel first-touch
         // pass. Share the same storage layout, but leave those on normal pages.
-        const bool preTouch = selected.size() > 4 * band &&
-                              rows.vertices >= (1u << 20) / 4;
+        delta.sparse = selected.size() < rows.vertices / 16;
+        const size_t headCount = delta.sparse ? 2 * selected.size() + 1 : rows.vertices;
+        const bool preTouch = !delta.sparse && selected.size() > 4 * band &&
+                              headCount >= (1u << 20) / 4;
         if (selected.size() > band) {
             const size_t n = (selected.size() - 1) / band;
-            if (rows.vertices > std::numeric_limits<size_t>::max() / sizeof(uint) / n)
+            if (headCount > std::numeric_limits<size_t>::max() / sizeof(uint) / n)
                 throw std::length_error("partition heads");
-            delta.snapshots.reset(new uint[n * rows.vertices]);
+            delta.snapshots.reset(new uint[n * headCount]);
             if (preTouch)
-                largePages(delta.snapshots.get(), n * rows.vertices);
+                largePages(delta.snapshots.get(), n * headCount);
             for (size_t k = 0; k < n; ++k)
-                delta.seeds.push_back(delta.snapshots.get() + k * rows.vertices);
+                delta.seeds.push_back(delta.snapshots.get() + k * headCount);
+            if (delta.sparse)
+                std::fill_n(delta.snapshots.get(), n * headCount, Delta::none);
         }
         std::unique_ptr<size_t[]> counts(new size_t[selected.size()]);
         // One allocation, disjoint first-touch slices. No worker needs to
@@ -2302,8 +2876,8 @@ void InterExecutor::SafeUpdates(size_t& edges, size_t& changed, size_t& positive
         // Avoid splitting a huge page between first-touch owners. Keep the
         // original cache-line layout for small per-worker arrays.
         constexpr size_t huge = (2u << 20) / sizeof(uint);
-        const size_t alignment = rows.vertices >= huge / 2 ? huge : 16;
-        const size_t pitch = (rows.vertices + alignment - 1) / alignment * alignment;
+        const size_t alignment = headCount >= huge / 2 ? huge : 16;
+        const size_t pitch = (headCount + alignment - 1) / alignment * alignment;
         const size_t limit = std::numeric_limits<size_t>::max() / sizeof(uint);
         if (pitch && threads > (limit - alignment) / pitch)
             throw std::length_error("worker heads");
@@ -2325,10 +2899,19 @@ void InterExecutor::SafeUpdates(size_t& edges, size_t& changed, size_t& positive
                 }
 #endif
                 size_t extra = 0;
-                for (auto p = delta.scratch[v]; p != Delta::none; p = delta.links[p].next)
+                for (auto p = delta.scratch[v]; p != Delta::none; p = delta.links[p].next) {
+                    if (rows.runs) {
+                        const auto &link = delta.links[p];
+                        const auto bit = 1u << (types.code(vertex_labels[v], link.label, link.edge) - 1);
+                        auto &mask = rows.masks[v];
+                        mask |= bit | ((mask & bit) << 16);
+                    }
                     ++extra;
+                }
                 if (!extra)
                     continue;
+                if (delta.runs)
+                    delta.indexRuns(delta.scratch[v]);
                 data_graph_.ReserveNeighbors(v, extra);
             }
         };
@@ -2345,7 +2928,7 @@ void InterExecutor::SafeUpdates(size_t& edges, size_t& changed, size_t& positive
             // populate the rows that fall within the same page.
             if (preTouch) {
 #pragma omp for schedule(static, 1)
-                for (size_t j = 0; j < rows.vertices * delta.seeds.size(); j += huge)
+                for (size_t j = 0; j < headCount * delta.seeds.size(); j += huge)
                     delta.snapshots[j] = 0;
             }
             if (replicate && team == delta.nodes.size())
@@ -2366,6 +2949,8 @@ void InterExecutor::SafeUpdates(size_t& edges, size_t& changed, size_t& positive
                     delta.seedRow(v, band);
             }
         }
+        if (delta.runs)
+            refine(rows, delta, types, threads);
         std::ofstream trace;
         if (const char *name = std::getenv("PCSM_SAFE_TRACE")) {
             trace.open(name);
@@ -2496,6 +3081,8 @@ void InterExecutor::SafeUpdates(size_t& edges, size_t& changed, size_t& positive
                 worker.projected = index.copies[home].get();
             worker.pool = &domains.pools[localStealing ? home : 0];
             worker.dispatch = &dispatch;
+            worker.alternative = alternatives.empty() ? nullptr : alternatives.data();
+            worker.trials = trials.get();
             worker.tails = tails.empty() ? nullptr : tails.data();
             size_t cursor = 0, done = 0;
             // Neighbouring workers share a queue and its incoming heads.
@@ -2584,13 +3171,17 @@ void InterExecutor::SafeUpdates(size_t& edges, size_t& changed, size_t& positive
                     // Undo links in reverse order before the first lookup.
                     if (target - start <= past - target) {
                         if (!lane)
-                            std::fill_n(worker.head, rows.vertices, Delta::none);
+                            std::fill_n(worker.head.data, headCount, Delta::none);
                         else
-                            std::copy_n(delta.seeds[lane - 1], rows.vertices, worker.head);
+                            std::copy_n(delta.seeds[lane - 1], headCount, worker.head.data);
                         cursor = start;
                     } else {
-                        const auto *endHeads = lane + 1 == bands ? delta.scratch.get() : delta.seeds[lane];
-                        std::copy_n(endHeads, rows.vertices, worker.head);
+                        if (delta.sparse && lane + 1 == bands)
+                            std::iota(worker.head.data, worker.head.data + headCount, Delta::none);
+                        else {
+                            const auto *endHeads = lane + 1 == bands ? delta.scratch.get() : delta.seeds[lane];
+                            std::copy_n(endHeads, headCount, worker.head.data);
+                        }
                         cursor = past;
                     }
                 }
@@ -2729,6 +3320,9 @@ void InterExecutor::SafeUpdates(size_t& edges, size_t& changed, size_t& positive
 
         if (applied == selected.size())
             edges = stream.size();
+        size_t alternate = 0;
+        for (size_t i = 0; i < alternatives.size(); ++i)
+            alternate += trials[i].choice.load() == 1;
         const auto precision = std::cout.precision();
         std::cout << "Parallel applied=" << applied << " active="
                   << std::count_if(jobs.begin(), jobs.end(), [](auto x) { return x != 0; })
@@ -2736,7 +3330,7 @@ void InterExecutor::SafeUpdates(size_t& edges, size_t& changed, size_t& positive
                   << " max_jobs=" << *std::max_element(jobs.begin(), jobs.end())
                   << " jobs=" << std::accumulate(jobs.begin(), jobs.end(), size_t{0})
                   << " head_loads=" << std::accumulate(loads.begin(), loads.end(), size_t{0})
-                  << " partitions=" << bands
+                  << " alternate=" << alternate << " head_slots=" << headCount << " partitions=" << bands
                   << " advances=" << std::accumulate(advances.begin(), advances.end(), size_t{0})
                   << " splits=" << helpers.splits << " shared=" << helpers.shared << " stolen=" << helpers.stolen
                   << " nested=" << helpers.nested << " nested_candidates=" << helpers.nestedCandidates
