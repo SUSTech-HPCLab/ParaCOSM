@@ -1,0 +1,82 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>ParaCOSM · Amazon 100 图实测</title>
+<style>
+*{box-sizing:border-box}body{background:#f3f6f8;color:#1d3346;font:15px/1.6 system-ui,sans-serif;margin:0}
+main{width:min(1190px,96%);margin:30px auto}header,article,aside{background:white;border:1px solid #dae4ea;border-radius:12px;padding:22px}
+h1,h2,p{margin:0 0 10px}h1{font-size:28px}h2{font-size:18px}small,p{color:#556779}
+b{color:#0e746c}select,input{background:white;color:inherit;font:inherit;border:1px solid #b8c9d9;border-radius:6px;padding:6px;margin:4px}
+section{display:grid;grid-template-columns:2fr 1fr;gap:16px;margin-top:16px;align-items:start}
+article{min-width:0;overflow:auto}aside{position:sticky;top:10px}table{width:100%;border-collapse:collapse;white-space:nowrap;font-variant-numeric:tabular-nums}
+td,th{text-align:right;padding:7px 8px;border-bottom:1px solid #edf1f3}th:first-child,td:first-child{text-align:left}
+th{font-weight:550;color:#53687b}#list tr,button{cursor:pointer}#list tr:hover,#list tr.active{background:#e9f6f3}
+button{font:inherit;border:0;background:none;color:#145683;padding:0}svg{width:100%;max-height:248px}
+.gain{color:#007162}.loss{color:#b24521}#bars{min-width:120px}i{display:block;height:8px;border-radius:4px}
+#totals{display:flex;flex-wrap:wrap;gap:15px 38px;padding-top:12px}strong{display:block;font-size:23px}
+aside table{font-size:13px}aside td,aside th{padding:6px 3px}#summary{margin:5px 0}
+@media(max-width:840px){section{display:flex;flex-direction:column}aside{position:static;order:-1}article,aside{width:100%}}
+</style>
+<main>
+<header>
+<b>PARACOSM　/　SAFE UPDATE　·　AMAZON</b>
+<h1>同一批 100 张查询图，16 与 32 线程</h1>
+<p>上版和新版在同一台机器复测。每张图取三轮中位数后相加。增量匹配不含读图，写图跨度包含与搜索重叠的部分。</p>
+<label>样本<select id="group"><option>全部 100 图</option><option>重点 3 图</option><option>其余 97 图</option><option>短查询 28 图</option></select></label>
+<label>指标<select id="metric"></select></label>
+<label>排序<select id="sort"><option>32T 节省量</option><option>32T 回退量</option><option>新版 16→32 倍率</option><option>查询编号</option></select></label>
+<input aria-label="查询名" id="filter" size="10" placeholder="筛选 Q_31">
+<div id="totals"></div></header>
+<section><article>
+<h2 id="caption"></h2>
+<p>点击查询名查看结构和各阶段。绿色表示耗时或次数下降，橙色表示增加。条长按本组最大绝对变化量归一化。</p>
+<table><thead><tr><th>查询</th><th>上版 32T</th><th>新版 32T</th><th>变化</th><th id="bars">绝对变化量</th><th>新版 16→32</th></tr></thead>
+<tbody id="list"></tbody></table>
+</article>
+<aside><h2 id="name"></h2><div id="diagram"></div>
+<p>顶点标注编号，颜色区分标签。</p>
+<table><thead><tr><th>指标</th><th>旧16</th><th>旧32</th><th>新16</th><th>新32</th></tr></thead><tbody id="details"></tbody></table>
+<small>时间单位为 ms，进程总时间为秒。回放包含前进和撤销。搜索后耗时采用搜索结束到并行区收尾的全段计时，包含剩余写图和同步。</small></aside></section>
+</main>
+<script>
+const data=/*RECORDS*/;
+const $=id=>document.getElementById(id);
+const metrics={search:'搜索',ms:'增量匹配',init:'初始化',span_ms:'写图跨度',write:'搜索后耗时',advances:'回放次数',head_loads:'快照载入',wall_s:'进程总时间'};
+const focus=['8v/Q_31','8v/Q_19','8v/Q_20'];
+const f=(x,n=2)=>x.toLocaleString('en-US',{minimumFractionDigits:n,maximumFractionDigits:n});
+const pct=(x,y)=>(x>y?'+':'')+f(100*(x/y-1))+'%';
+let shown=[],selected=focus[0];
+for(let k in metrics)$('metric').add(new Option(metrics[k],k));
+function choose(r){
+ selected=r.name;
+ $('name').textContent=r.name+' · '+r.graph.edges.length+' 条边';
+ const {pos,edges,labels}=r.graph;
+ $('diagram').innerHTML='<svg viewBox="-4 -4 400 242">'+edges.map(([a,b])=>'<line stroke="#8ca1b4" stroke-width="2" x1="'+pos[a][0]+'" y1="'+pos[a][1]+'" x2="'+pos[b][0]+'" y2="'+pos[b][1]+'"/>').join('')+
+ pos.map(([x,y],i)=>'<g transform="translate('+x+','+y+')"><circle r="15" fill="hsl('+((labels[i]*73+160)%360)+' 58% 33%)"/><text fill="white" text-anchor="middle" y="5">'+i+'</text><title>标签 '+labels[i]+'</title></g>').join('')+'</svg>';
+ $('details').innerHTML=Object.keys(metrics).map(k=>'<tr><td>'+metrics[k]+'</td>'+r.stats[k].map(x=>'<td>'+f(x,k==='advances'||k==='head_loads'?0:k==='write'?3:2)+'</td>').join('')+'</tr>').join('');
+ Array.from($('list').rows).forEach((row,i)=>row.className=shown[i]===r?'active':'');
+}
+function render(){
+ const k=$('metric').value, g=$('group').selectedIndex, s=$('sort').selectedIndex;
+ const v=r=>r.stats[k], diff=r=>v(r)[1]-v(r)[3], scale=r=>v(r)[2]/v(r)[3];
+ shown=data.filter(r=>[true,focus.includes(r.name),!focus.includes(r.name),r.short][g]&&r.name.toLowerCase().includes($('filter').value.trim().toLowerCase()));
+ shown.sort((a,b)=>[diff(b)-diff(a),diff(a)-diff(b),scale(b)-scale(a),a.name.localeCompare(b.name,'en',{numeric:true})][s]);
+ $('caption').textContent=metrics[k]+' · '+shown.length+' 张图';
+ $('list').innerHTML=$('totals').innerHTML='';
+ $('diagram').parentElement.hidden=!shown.length;
+ if(!shown.length)return;
+ let sum=[0,1,2,3].map(i=>shown.reduce((n,r)=>n+v(r)[i],0)), peak=Math.max(1e-9,...shown.map(r=>Math.abs(diff(r))));
+ let [a,b,c,d]=sum;
+ $('totals').innerHTML=[['上版 32T',f(b)],['新版 32T',f(d)],['32T 变化',pct(d,b)],['16→32 倍率',f(a/b,3)+' → '+f(c/d,3)],['32T 减少',shown.filter(r=>diff(r)>0).length+' / '+shown.length]].map(([key,x])=>'<div>'+key+'<strong>'+x+'</strong></div>').join('');
+ for(let r of shown){
+  let row=$('list').insertRow(),gain=diff(r)>=0;
+  row.innerHTML='<td><button>'+r.name+'</button></td><td>'+f(v(r)[1])+'</td><td>'+f(v(r)[3])+'</td><td class="'+(gain?'gain':'loss')+'">'+pct(v(r)[3],v(r)[1])+'</td><td><i style="background:'+(gain?'#149589':'#de8158')+';width:'+100*Math.abs(diff(r))/peak+'%"></i></td><td>'+f(scale(r),3)+'×</td>';
+  row.onclick=()=>choose(r);
+ }
+ choose(shown.find(r=>r.name===selected)||shown[0]);
+}
+for(let key of ['group','metric','sort','filter'])$(key).oninput=render;
+render();
+</script>
+</html>

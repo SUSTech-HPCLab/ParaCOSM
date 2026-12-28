@@ -1,0 +1,74 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1030" height="530" viewBox="0 0 1030 530" role="img">
+<title>LiveJournal strong scaling on a fixed intersection of files</title>
+<rect width="1030" height="530" fill="#f7f8f4"/>
+<style>text{font-family:Inter,system-ui,sans-serif;font-variant-numeric:tabular-nums}</style>
+<text x="32" y="43" text-anchor="start" font-weight="700" font-size="24" fill="#19373b">LiveJournal   /   Strong scaling of Safe Update</text>
+<text x="32" y="73" text-anchor="start" font-weight="450" font-size="16" fill="#19373b">Candidate bd38f98   ·   full streams   ·   60 s deadline   ·   8 of 10 files completed at all six thread counts</text>
+<polyline fill="none" points="80.00,408.00 738.00,408.00" stroke="#d5dfdb" stroke-width="1" opacity="1"/>
+<text x="68" y="413.0" text-anchor="end" font-weight="450" font-size="14" fill="#19373b">1×</text>
+<polyline fill="none" points="80.00,369.00 738.00,369.00" stroke="#d5dfdb" stroke-width="1" opacity="1"/>
+<text x="68" y="374.0" text-anchor="end" font-weight="450" font-size="14" fill="#19373b">2×</text>
+<polyline fill="none" points="80.00,330.00 738.00,330.00" stroke="#d5dfdb" stroke-width="1" opacity="1"/>
+<text x="68" y="335.0" text-anchor="end" font-weight="450" font-size="14" fill="#19373b">4×</text>
+<polyline fill="none" points="80.00,291.00 738.00,291.00" stroke="#d5dfdb" stroke-width="1" opacity="1"/>
+<text x="68" y="296.0" text-anchor="end" font-weight="450" font-size="14" fill="#19373b">8×</text>
+<polyline fill="none" points="80.00,252.00 738.00,252.00" stroke="#d5dfdb" stroke-width="1" opacity="1"/>
+<text x="68" y="257.0" text-anchor="end" font-weight="450" font-size="14" fill="#19373b">16×</text>
+<polyline fill="none" points="80.00,213.00 738.00,213.00" stroke="#d5dfdb" stroke-width="1" opacity="1"/>
+<text x="68" y="218.0" text-anchor="end" font-weight="450" font-size="14" fill="#19373b">32×</text>
+<polyline fill="none" points="80.00,174.00 738.00,174.00" stroke="#d5dfdb" stroke-width="1" opacity="1"/>
+<text x="68" y="179.0" text-anchor="end" font-weight="450" font-size="14" fill="#19373b">64×</text>
+<polyline fill="none" points="80.00,135.00 738.00,135.00" stroke="#d5dfdb" stroke-width="1" opacity="1"/>
+<text x="68" y="140.0" text-anchor="end" font-weight="450" font-size="14" fill="#19373b">128×</text>
+<polyline fill="none" points="80.00,135.00 80.00,408.00" stroke="#d5dfdb" stroke-width="1" opacity="1"/>
+<text x="80.0" y="434" text-anchor="middle" font-weight="450" font-size="14" fill="#19373b">1</text>
+<polyline fill="none" points="362.00,135.00 362.00,408.00" stroke="#d5dfdb" stroke-width="1" opacity="1"/>
+<text x="362.0" y="434" text-anchor="middle" font-weight="450" font-size="14" fill="#19373b">8</text>
+<polyline fill="none" points="456.00,135.00 456.00,408.00" stroke="#d5dfdb" stroke-width="1" opacity="1"/>
+<text x="456.0" y="434" text-anchor="middle" font-weight="450" font-size="14" fill="#19373b">16</text>
+<polyline fill="none" points="550.00,135.00 550.00,408.00" stroke="#d5dfdb" stroke-width="1" opacity="1"/>
+<text x="550.0" y="434" text-anchor="middle" font-weight="450" font-size="14" fill="#19373b">32</text>
+<polyline fill="none" points="644.00,135.00 644.00,408.00" stroke="#d5dfdb" stroke-width="1" opacity="1"/>
+<text x="644.0" y="434" text-anchor="middle" font-weight="450" font-size="14" fill="#19373b">64</text>
+<polyline fill="none" points="738.00,135.00 738.00,408.00" stroke="#d5dfdb" stroke-width="1" opacity="1"/>
+<text x="738.0" y="434" text-anchor="middle" font-weight="450" font-size="14" fill="#19373b">128</text>
+<text x="390" y="459" text-anchor="middle" font-weight="450" font-size="15" fill="#19373b">Physical threads</text>
+<text x="79" y="114" text-anchor="start" font-weight="630" font-size="16" fill="#19373b">Speedup over one thread</text>
+<polyline fill="none" points="80.00,408.00 738.00,135.00" stroke="#99a4a2" stroke-width="1.5" opacity="1"/>
+<polyline fill="none" points="80.00,408.00 362.00,310.29 456.00,285.24 550.00,259.17 644.00,240.66 738.00,259.46" stroke="#6e8eac" stroke-width="1.7" opacity="0.66"/>
+<polyline fill="none" points="80.00,408.00 362.00,320.63 456.00,291.98 550.00,273.73 644.00,281.75 738.00,315.55" stroke="#6e8eac" stroke-width="1.7" opacity="0.66"/>
+<polyline fill="none" points="80.00,408.00 362.00,322.22 456.00,297.94 550.00,286.29 644.00,284.44 738.00,327.14" stroke="#6e8eac" stroke-width="1.7" opacity="0.66"/>
+<polyline fill="none" points="80.00,408.00 362.00,319.76 456.00,289.50 550.00,265.95 644.00,267.63 738.00,296.40" stroke="#6e8eac" stroke-width="1.7" opacity="0.66"/>
+<polyline fill="none" points="80.00,408.00 362.00,313.36 456.00,287.29 550.00,270.11 644.00,257.86 738.00,267.90" stroke="#6e8eac" stroke-width="1.7" opacity="0.66"/>
+<polyline fill="none" points="80.00,408.00 362.00,300.85 456.00,270.81 550.00,242.89 644.00,220.86 738.00,209.14" stroke="#6e8eac" stroke-width="1.7" opacity="0.66"/>
+<polyline fill="none" points="80.00,408.00 362.00,314.22 456.00,285.52 550.00,271.30 644.00,275.40 738.00,304.96" stroke="#6e8eac" stroke-width="1.7" opacity="0.66"/>
+<polyline fill="none" points="80.00,408.00 362.00,299.32 456.00,289.24 550.00,253.80 644.00,242.40 738.00,269.67" stroke="#6e8eac" stroke-width="1.7" opacity="0.66"/>
+<polyline fill="none" points="80.00,408.00 362.00,303.45 456.00,282.32 550.00,253.24 644.00,240.15 738.00,258.10" stroke="#007764" stroke-width="3.4" opacity="1"/>
+<circle cx="80.0" cy="408.0" r="4" fill="#007764"/>
+<circle cx="362.0" cy="303.4540534271285" r="4" fill="#007764"/>
+<circle cx="456.0" cy="282.31998233548916" r="4" fill="#007764"/>
+<circle cx="550.0" cy="253.24065346691282" r="4" fill="#007764"/>
+<circle cx="644.0" cy="240.15198674842148" r="4" fill="#007764"/>
+<circle cx="738.0" cy="258.103871649951" r="4" fill="#007764"/>
+<text x="819" y="118" text-anchor="middle" font-weight="450" font-size="13" fill="#19373b">Threads</text>
+<text x="963" y="118" text-anchor="end" font-weight="450" font-size="13" fill="#19373b">Speedup</text>
+<text x="819" y="155" text-anchor="middle" font-weight="450" font-size="16" fill="#19373b">1</text>
+<text x="963" y="155" text-anchor="end" font-weight="680" font-size="16" fill="#007764">1.00×</text>
+<text x="819" y="190" text-anchor="middle" font-weight="450" font-size="16" fill="#19373b">8</text>
+<text x="963" y="190" text-anchor="end" font-weight="680" font-size="16" fill="#007764">6.41×</text>
+<text x="819" y="225" text-anchor="middle" font-weight="450" font-size="16" fill="#19373b">16</text>
+<text x="963" y="225" text-anchor="end" font-weight="680" font-size="16" fill="#007764">9.33×</text>
+<text x="819" y="260" text-anchor="middle" font-weight="450" font-size="16" fill="#19373b">32</text>
+<text x="963" y="260" text-anchor="end" font-weight="680" font-size="16" fill="#007764">15.65×</text>
+<text x="819" y="295" text-anchor="middle" font-weight="450" font-size="16" fill="#19373b">64</text>
+<text x="963" y="295" text-anchor="end" font-weight="680" font-size="16" fill="#007764">19.75×</text>
+<text x="819" y="330" text-anchor="middle" font-weight="450" font-size="16" fill="#19373b">128</text>
+<text x="963" y="330" text-anchor="end" font-weight="680" font-size="16" fill="#007764">14.36×</text>
+<polyline fill="none" points="788.00,370.00 818.00,370.00" stroke="#007764" stroke-width="3" opacity="1"/>
+<text x="830" y="375" text-anchor="start" font-weight="450" font-size="14" fill="#19373b">Ratio of sums</text>
+<polyline fill="none" points="788.00,397.00 818.00,397.00" stroke="#6e8eac" stroke-width="3" opacity="1"/>
+<text x="830" y="402" text-anchor="start" font-weight="450" font-size="14" fill="#19373b">Individual files</text>
+<polyline fill="none" points="788.00,424.00 818.00,424.00" stroke="#99a4a2" stroke-width="3" opacity="1"/>
+<text x="830" y="429" text-anchor="start" font-weight="450" font-size="14" fill="#19373b">Linear</text>
+<text x="32" y="499" text-anchor="start" font-weight="450" font-size="14" fill="#496066">Both axes use a log scale. Child processes run one at a time. Each point uses the same files, including the one-thread baseline.</text>
+</svg>

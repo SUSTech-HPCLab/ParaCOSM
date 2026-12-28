@@ -14,7 +14,11 @@
 #include <iterator>    // for std::ostream_iterator
 #include "assert.h"
 
+// CUDA sources only need the graph types. Keep host-only TBB intrinsics
+// out of the device compiler's view of this header.
+#ifndef __CUDACC__
 #include <tbb/concurrent_queue.h>
+#endif
 
 #define NOT_EXIST UINT_MAX
 #define UNMATCHED UINT_MAX

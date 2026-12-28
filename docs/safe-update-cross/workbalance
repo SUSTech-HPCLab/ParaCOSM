@@ -1,0 +1,14 @@
+#!/bin/bash
+set -euo pipefail
+ulimit -c 0
+python3 workers.py
+taskset -c 32,34,36,38 ./cc-fast equal queues sharing
+./linkfast equal queues sharing
+LANES=0,4 python3 workrun.py balance equalf,queuesf,sharingf LJ 0:2 32 12 0 3 >exp/balance.log
+python3 workexport.py balance >balance.csv
+wc -l balance.csv
+taskset -c 32,34,36,38 ./cc-fast equalsync queuessync sharingsync
+./linkfast equalsync queuessync sharingsync
+LANES=0,4 python3 workrun.py synced equalsyncf,queuessyncf,sharingsyncf LJ 0:2 32 12 0 3 >exp/synced.log
+python3 workexport.py synced >synced.csv
+wc -l synced.csv

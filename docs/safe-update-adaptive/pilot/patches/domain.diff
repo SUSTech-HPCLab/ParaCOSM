@@ -1,0 +1,91 @@
+--- duel.cpp
++++ domain.cpp
+@@ -403 +403 @@
+-    uint32_t need = 0;
++    uint32_t need = 0, role = 0;
+@@ -497,0 +498 @@
++            step.role = 1u << u;
+@@ -1516,0 +1518,65 @@
++};
++
++// Necessary support over the base graph plus all classified insertions.
++// A role bit is a negative filter only. Positive candidates still use
++// the exact immutable rows and the currently replayed heads.
++struct Support {
++    uint byLabel[16]{}, need[32]{}, adjacent[32]{};
++    std::unique_ptr<uint[]> roles;
++
++    void prepare(const Graph &query, size_t vertices) {
++        for (uint i = 0; i < query.NumVertices(); ++i)
++            if (query.vlabels_[i] >= 16)
++                return;
++        roles.reset(new uint[vertices]);
++        for (uint i = 0; i < query.NumVertices(); ++i) {
++            byLabel[query.vlabels_[i]] |= 1u << i;
++            for (uint j : query.GetNeighbors(i)) {
++                adjacent[i] |= 1u << j;
++                auto bit = 1u << query.vlabels_[j];
++                need[i] |= bit | ((need[i] & bit) << 16);
++            }
++        }
++    }
++    void fill(uint v, const Rows &rows, const Delta &delta) const {
++        uint have = 0, choices = byLabel[rows.labels[v]];
++        if (choices) {
++            const auto off = rows.offsets.get() + rows.stride * v;
++            for (uint l = 0; l + 1 < rows.stride; ++l) {
++                const auto n = off[l + 1] - off[l];
++                have |= (uint(n > 0) | (uint(n > 1) << 16)) << l;
++            }
++            for (auto p = delta.scratch[v]; p != Delta::none; p = delta.links[p].next) {
++                auto bit = 1u << delta.links[p].label;
++                have |= bit | ((have & bit) << 16);
++            }
++            for (auto m = choices; m; m &= m - 1) {
++                uint i = std::countr_zero(m);
++                if ((have & need[i]) != need[i])
++                    choices ^= 1u << i;
++            }
++        }
++        roles[v] = choices;
++    }
++    void tighten(const Rows &rows, const Delta &delta, size_t threads) {
++        std::unique_ptr<uint[]> next(new uint[rows.vertices]);
++#pragma omp parallel for num_threads(threads) schedule(static)
++        for (uint v = 0; v < rows.vertices; ++v) {
++            auto choices = roles[v];
++            if (choices) {
++                auto off = rows.offsets.get() + rows.stride * v;
++                uint have = 0;
++                for (uint j = off[0]; j < off[rows.stride - 1]; ++j)
++                    have |= roles[rows.targets[j]];
++                for (auto p = delta.scratch[v]; p != Delta::none; p = delta.links[p].next)
++                    have |= roles[delta.links[p].to];
++                for (auto m = choices; m; m &= m - 1) {
++                    uint i = std::countr_zero(m);
++                    if ((have & adjacent[i]) != adjacent[i])
++                        choices ^= 1u << i;
++                }
++            }
++            next[v] = choices;
++        }
++        roles.swap(next);
++    }
+@@ -1519,0 +1586 @@
++    const uint *support = nullptr;
+@@ -2050,0 +2118,2 @@
++            if (support && !(support[v] & step.role))
++                return;
+@@ -2447,0 +2517,3 @@
++            if (support && (!(support[path[0]] & plans[index][0].role) ||
++                            !(support[path[1]] & plans[index][1].role)))
++                continue;
+@@ -2857,0 +2930,3 @@
++        Support support;
++        if (indexed && !rows.masks && !projection.width && rows.vertices <= (1u << 21) && selected.size() >= 8192)
++            support.prepare(query, rows.vertices);
+@@ -2917,0 +2993,2 @@
++                if (support.roles)
++                    support.fill(v, rows, delta);
+@@ -3100,0 +3178 @@
++            worker.support = support.roles.get();

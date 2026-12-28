@@ -1,0 +1,14 @@
+--- fuse.cpp
++++ fresh.cpp
+@@ -954 +954 @@
+-    if (leaves.size() < 2)
++    if (leaves.empty())
+@@ -1518 +1518 @@
+-    static constexpr unsigned samples = 128;
++    static constexpr unsigned samples = 64;
+@@ -2531 +2531 @@
+-                trial.choice.store(trial.sum[1].load() * 110 < trial.sum[0].load() * 100, std::memory_order_relaxed);
++                trial.choice.store(trial.sum[1].load() * 107 < trial.sum[0].load() * 100, std::memory_order_relaxed);
+@@ -2834 +2834 @@
+-        if (indexed && !rows.masks && query.NumVertices() >= 6 && query.NumVertices() <= 12) {
++        if (indexed && !rows.masks && query.NumVertices() >= 8 && query.NumVertices() <= 12) {

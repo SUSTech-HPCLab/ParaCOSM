@@ -1,0 +1,11 @@
+--- candidate.cpp
++++ cautious.cpp
+@@ -1513 +1513 @@
+-    // Alternate 64 observations per order. Square-root time limits
++    // Alternate 256 observations per order. Square-root time limits
+@@ -1516 +1516 @@
+-    static constexpr unsigned samples = 128;
++    static constexpr unsigned samples = 512;
+@@ -2470 +2470 @@
+-                trial.choice.store(trial.sum[1].load() * 21 < trial.sum[0].load() * 20, std::memory_order_relaxed);
++                trial.choice.store(trial.sum[1].load() * 23 < trial.sum[0].load() * 20, std::memory_order_relaxed);

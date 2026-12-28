@@ -1,0 +1,12 @@
+#!/bin/bash
+set -euo pipefail
+ulimit -c 0
+python3 placement.py
+./cc readcheck
+sha256sum readcheck >readcheck.sha256
+mkdir placement
+for q in 4 6 26 27 32 33 61 71; do
+    node=$(awk -F, -v q="$q" '$1==q { print $3 }' catalog.csv)
+    ./bench readcheck "az/8v/Q_$q" 32 safe_parallel "$node" >"placement/$q.log" 2>&1
+done
+date >pages.end

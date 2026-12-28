@@ -1,0 +1,151 @@
+--- start.cpp
++++ ordonly.cpp
+@@ -153 +153,20 @@
+-    uint32_t all = 0;
++    uint32_t all = 0, changing = 0;
++    struct BoundStep {
++        uint role, parents, exclude;
++        bool last;
++    };
++    std::vector<std::vector<BoundStep>> compiled;
++    void compile(const std::vector<std::vector<uint>> &orders, uint64_t inputTypes) {
++        for (uint c = 1; c <= maxWidth; ++c)
++            if (inputTypes & (uint64_t{1} << (edge[c] & 63)))
++                changing |= 1u << c;
++        for (const auto &order : orders) {
++            auto &steps = compiled.emplace_back();
++            uint bound = (1u << order[0]) | (1u << order[1]);
++            for (size_t i = 2; i < order.size(); ++i) {
++                const auto role = order[i];
++                steps.push_back({role, roles[role].adjacent & bound, conflict[role] & bound, i + 1 == order.size()});
++                bound |= 1u << role;
++            }
++        }
++    }
+@@ -2478,0 +2498,2 @@
++        if (!(rows.runs->changing & (1u << slot)))
++            return n;
+@@ -2488 +2509 @@
+-        return has(u, v, rows.runs->edge[slot], 0);
++        return across(u, v, slot);
+@@ -2489,0 +2511,92 @@
++    // Only the current prefix contributes edges. If this type is absent
++    // from the insertion stream, the static interval is the whole row.
++    bool across(uint u, uint v, uint slot) const {
++        auto list = rows.neighbors(u, slot);
++        if (list.size() <= 12 ? std::find(list.begin(), list.end(), v) != list.end()
++                              : std::binary_search(list.begin(), list.end(), v))
++            return true;
++        if (rows.runs->changing & (1u << slot)) {
++            const auto edge = rows.runs->edge[slot];
++            for (uint p = head[u]; p != none;) {
++                if (links[p].edge != edge)
++                    p = runs[p].next;
++                else if (links[p].to == v)
++                    return true;
++                else
++                    p = links[p].next;
++            }
++        }
++        return false;
++    }
++
++    // Step masks are in query vertex space, as is path[] on both
++    // kernels. The chosen static order always extends a connected prefix.
++    bool ordered(const EdgeRuns::BoundStep *step, uint &budget) {
++        const auto &types = *rows.runs;
++        const uint role = step->role;
++        const auto &r = types.roles[role];
++        auto parent = std::countr_zero(step->parents);
++        const auto otherParents = step->parents & (step->parents - 1);
++        auto width = degree(path[parent], r.slot[parent]);
++        for (uint mask = otherParents; mask; mask &= mask - 1) {
++            const auto i = std::countr_zero(mask);
++            const auto n = degree(path[i], r.slot[i]);
++            if (n < width) {
++                parent = i;
++                width = n;
++            }
++        }
++        if (!width)
++            return true;
++        const uint u = path[parent], slot = r.slot[parent];
++        const uint other = step->parents & ~(1u << parent);
++        const uint distinct = step->exclude & ~(1u << parent);
++        if (step->last && !other) {
++            for (uint bits = distinct; bits; bits &= bits - 1)
++                width -= adjacent(u, path[std::countr_zero(bits)], slot);
++            total += std::min<size_t>(cap - total, width);
++            return true;
++        }
++        if (width > budget)
++            return false;
++        budget -= width;
++        auto visit = [&](uint v) {
++            if (!(rows.masks[v] & (1u << role)))
++                return true;
++            for (uint bits = distinct; bits; bits &= bits - 1)
++                if (path[std::countr_zero(bits)] == v)
++                    return true;
++            for (uint bits = other; bits; bits &= bits - 1) {
++                auto i = std::countr_zero(bits);
++                if (!across(path[i], v, r.slot[i]))
++                    return true;
++            }
++            if (step->last) {
++                ++total;
++                return true;
++            }
++            path[role] = v;
++            return ordered(step + 1, budget);
++        };
++        for (uint v : rows.neighbors(u, slot)) {
++            if (!visit(v))
++                return false;
++            if (total >= cap)
++                return true;
++        }
++        if (types.changing & (1u << slot)) {
++            for (uint p = head[u]; p != none;) {
++                if (links[p].edge != types.edge[slot]) {
++                    p = runs[p].next;
++                    continue;
++                }
++                if (!visit(links[p].to))
++                    return false;
++                if (total >= cap)
++                    return true;
++                p = links[p].next;
++            }
++        }
++        return true;
++    }
++
+@@ -2603 +2716,2 @@
+-        for (auto [a, b] : types.anchors) {
++        for (size_t i = 0; i < types.anchors.size(); ++i) {
++            auto [a, b] = types.anchors[i];
+@@ -2610 +2724,10 @@
+-                if ((rows.masks[path[a]] & (1u << a)) && (rows.masks[path[b]] & (1u << b)))
++                if (!(rows.masks[path[a]] & (1u << a)) || !(rows.masks[path[b]] & (1u << b)))
++                    continue;
++                if (bound == types.all) {
++                    ++total;
++                    continue;
++                }
++                uint budget = 131072;
++                const size_t saved = total;
++                if (!ordered(types.compiled[i].data(), budget)) {
++                    total = saved;
+@@ -2611,0 +2735 @@
++                }
+@@ -2952 +3076 @@
+-        if (delta.runs)
++        if (delta.runs) {
+@@ -2953,0 +3078,3 @@
++            types.compile(orders, inputTypes);
++            trials.reset(new Trial[orders.size()]);
++        }
+@@ -3324 +3451 @@
+-        for (size_t i = 0; i < alternatives.size(); ++i)
++        for (size_t i = 0; i < (delta.runs ? types.anchors.size() : alternatives.size()); ++i)

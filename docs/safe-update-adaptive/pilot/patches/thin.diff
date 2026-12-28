@@ -1,0 +1,11 @@
+--- blend2.cpp
++++ thin.cpp
+@@ -2861 +2861 @@
+-            for (uint mask = bound & ~(1u << pivot); mask; mask &= mask - 1)
++            for (uint mask = bound & types.conflict[role] & ~(1u << pivot); mask; mask &= mask - 1)
+@@ -2869 +2869 @@
+-            for (uint mask = bound; mask; mask &= mask - 1)
++            for (uint mask = bound & types.conflict[role]; mask; mask &= mask - 1)
+@@ -2888,0 +2889,2 @@
++        if (!(types.changing & (1u << slot)))
++            return;

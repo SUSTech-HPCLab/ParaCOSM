@@ -45,6 +45,10 @@ private:
 
     mutable std::mutex enum_result_mutex_;
 
+    // Installed only during an ordered Safe Update pass.
+    std::function<void(uint, const std::vector<uint>&, size_t&)> safe_layer_;
+    friend class InterExecutor;
+
     size_t NUMTHREAD;
     size_t auto_tuning;
 

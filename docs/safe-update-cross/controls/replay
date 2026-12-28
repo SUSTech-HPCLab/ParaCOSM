@@ -1,0 +1,30 @@
+#!/bin/bash
+# Reconstruct the experiments, always from the recorded reference.
+set -euo pipefail
+variants=()
+while read -r p b;do
+    patch -s -o "$b.cpp" "$p.cpp" <"controls/$b.patch"
+    variants+=("$b")
+done <controls/parents
+sha256sum -c sources.sha256
+if [[ ${1:-} == sources ]];then exit 0;fi
+for b in "${variants[@]}";do ./cc-fast "$b";done
+trial() {
+    local run=$1 bins=$2 datasets=$3 ranks=$4 seconds=$5
+    python3 sweep.py "$run" "$bins" "$datasets" "$ranks" 16,32 "$seconds" 0 1 >>"exp/$run.log"
+}
+trial pilot ref AZ,LJ,LS,OK 0:4 12
+trial project proj LJ,OK,LS 0:4 12
+trial typed typed LS,OK 0:4 12
+trial sparse sparse LJ,OK,LS 0:4 12
+trial hybrid hybrid OK,LS 0:4 8
+trial skew skew LS 0:6 10
+trial azstage ref,mix AZ 0:10 10
+trial dp width AZ 0:10 10
+trial dp width LJ 0:4 10
+trial roletrial mix LS 0:6 10
+trial azadapt mix,adaptive,pack3 AZ 0:10 10
+trial ljadapt adaptive LJ 0:5 12
+python3 export.py pilot project typed sparse hybrid skew azstage dp roletrial azadapt ljadapt >exploration.csv
+python3 diag.py skew 0 65536 >exp/ls_diag.log
+for b in roles limbs;do python3 diag.py "$b" 0 >"exp/ls_$b.log";done

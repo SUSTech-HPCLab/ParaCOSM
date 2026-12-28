@@ -1,0 +1,177 @@
+--- proj.cpp
++++ typed.cpp
+@@ -139,0 +140,42 @@
++// A run is identified by the neighbour label AND the edge label.
++// Number runs independently for each source label, so the footprint
++// depends on the widest query role, not the size of the label product.
++struct EdgeRuns {
++    size_t vl = 0, el = 0;
++    std::vector<uint8_t> table;
++    std::vector<uint> width;
++    uint maxWidth = 0;
++    EdgeRuns(const Graph &g, const Graph &q, bool labelled) {
++        if (!labelled && g.NumELabels() <= 1 && q.NumELabels() <= 1)
++            return;
++        vl = g.NumVLabels();
++        el = q.NumELabels();
++        if (!vl || vl > 256 || !el || el > 65536 / (vl * vl))
++            return;
++        table.resize(vl * vl * el);
++        width.resize(vl);
++        for (uint v = 0; v < q.NumVertices(); ++v) {
++            const auto &ids = q.GetNeighbors(v), &edges = q.GetNeighborLabels(v);
++            for (size_t i = 0; i < ids.size(); ++i) {
++                const auto x = q.vlabels_[v], y = q.vlabels_[ids[i]];
++                if (x >= vl || y >= vl || edges[i] >= el) {
++                    maxWidth = 0;
++                    return;
++                }
++                auto &c = table[(edges[i] * vl + x) * vl + y];
++                if (!c) {
++                    if (width[x] >= 16) {
++                        maxWidth = 0;
++                        return;
++                    }
++                    c = ++width[x];
++                    maxWidth = std::max(maxWidth, width[x]);
++                }
++            }
++        }
++    }
++    uint code(uint x, uint y, uint e) const {
++        return e >= el ? 0 : table[(e * vl + x) * vl + y];
++    }
++};
++
+@@ -149,0 +192 @@
++    const EdgeRuns *const runs;
+@@ -154 +197 @@
+-                  const Projection *projection = nullptr)
++                  const Projection *projection = nullptr, const EdgeRuns *typed = nullptr)
+@@ -156 +199 @@
+-          stride(projection ? projection->width + 1 : g.NumVLabels() <= 16 ? g.NumVLabels() + 1 : 2),
++          stride(typed ? typed->maxWidth + 2 : projection ? projection->width + 1 : g.NumVLabels() <= 16 ? g.NumVLabels() + 1 : 2),
+@@ -158 +201 @@
+-          skipOther(projection && !std::getenv("PCSM_SAFE_VERIFY")) {
++          runs(typed), skipOther((typed || projection) && !std::getenv("PCSM_SAFE_VERIFY")) {
+@@ -183 +226 @@
+-                    if (!skipOther || labels[v] != stride - 2)
++                    if (!skipOther || usedSource(v))
+@@ -215 +258 @@
+-        if (!mutable_rows && by_label && !edge_labels && query.NumEdges() > query.NumVertices())
++        if (runs || (!mutable_rows && by_label && !edge_labels && query.NumEdges() > query.NumVertices()))
+@@ -218,0 +262,29 @@
++    bool usedSource(uint v) const {
++        return runs ? labels[v] < runs->vl && runs->width[labels[v]] : labels[v] != stride - 2;
++    }
++    void fillTyped(uint v, const std::vector<uint> &ids) {
++        auto off = offsets.get() + stride * v;
++        const auto &edges = data.GetNeighborLabels(v);
++        std::array<uint, 17> freq{}, pos{};
++        auto bucket = [&](size_t j) { return runs->code(labels[v], labels[ids[j]], edges[j]); };
++        for (size_t j = 0; j < ids.size(); ++j)
++            ++freq[bucket(j)];
++        if (skipOther)
++            freq[0] = 0;
++        uint32_t mask = 0;
++        for (uint i = 0; i + 1 < stride; ++i) {
++            pos[i] = off[i];
++            off[i + 1] = off[i] + freq[i];
++            if (i)
++                mask |= (uint32_t(freq[i] > 0) | (uint32_t(freq[i] > 1) << 16)) << (i - 1);
++        }
++        masks[v] = mask;
++        for (size_t j = 0; j < ids.size(); ++j) {
++            const auto b = bucket(j);
++            if (!b && skipOther)
++                continue;
++            const auto p = pos[b]++;
++            targets[p] = ids[j];
++            edge_labels[p] = edges[j];
++        }
++    }
+@@ -226 +298 @@
+-            if (skipOther && labels[v] == stride - 2)
++            if (skipOther && !usedSource(v))
+@@ -230,2 +302,7 @@
+-            fill(v, ids);
+-            pos += ids.size();
++            if (runs) {
++                fillTyped(v, ids);
++                pos = offsets[stride * v + stride - 1];
++            } else {
++                fill(v, ids);
++                pos += ids.size();
++            }
+@@ -1204,0 +1282 @@
++    const EdgeRuns *const runs;
+@@ -1212 +1290 @@
+-        : labels(r.labels.data()), stride(r.stride), offsets(r.offsets.get()), targets(r.targets.get()),
++        : runs(r.runs), labels(r.labels.data()), stride(r.stride), offsets(r.offsets.get()), targets(r.targets.get()),
+@@ -1223,0 +1302,3 @@
++    }
++    std::span<const uint> candidates(uint v, uint label, uint edge) const {
++        return runs ? neighbors(v, runs->code(labels[v], label, edge)) : range(v, label);
+@@ -1327 +1408 @@
+-        auto list = rows.range(u, label);
++        auto list = rows.candidates(u, label, l);
+@@ -1678 +1759 @@
+-        auto candidates = rows.range(path[pivot.parent], step.label);
++        auto candidates = rows.candidates(path[pivot.parent], step.label, pivot.edge);
+@@ -1734 +1815 @@
+-            auto alt = rows.range(path[b.parent], step.label);
++            auto alt = rows.candidates(path[b.parent], step.label, b.edge);
+@@ -2128,0 +2210,2 @@
++        if (rows.runs)
++            return (have & need) == need;
+@@ -2166,0 +2250,2 @@
++                    continue;
++                if (rows.runs && (!fits(path[0], plan[0].need) || !fits(path[1], plan[1].need)))
+@@ -2216 +2301,3 @@
+-        Rows rows(data_graph_, query, false, threads, labelled, projection.width ? &projection : nullptr);
++        EdgeRuns types(data_graph_, query, labelled);
++        Rows rows(data_graph_, query, false, threads, labelled, projection.width ? &projection : nullptr,
++                  types.maxWidth ? &types : nullptr);
+@@ -2284,14 +2371,13 @@
+-        // Parallel_Graphflow::Classify rejects exactly the labelled
+-        // triples present in either orientation of a query edge. Bound
+-        // storage independently of potentially sparse input labels.
+-        const size_t vl = data_graph_.NumVLabels(), el = query.NumELabels();
+-        std::vector<uint8_t> relevant;
+-        if (!memoize && vl && vl <= 256 && el && el <= 65536 / (vl * vl)) {
+-            relevant.resize(vl * vl * el);
+-            for (const auto &plan : plans) {
+-                const auto a = plan[0].label, b = plan[1].label;
+-                const size_t c = plan[1].back.front().edge;
+-                if (a < vl && b < vl && c < el)
+-                    relevant[(c * vl + a) * vl + b] = relevant[(c * vl + b) * vl + a] = 1;
+-            }
+-        }
++        // Necessary per-vertex requirements. Include the anchor because
++        // typed masks summarize the base plus the entire insertion stream.
++        if (rows.runs)
++            for (auto &plan : plans)
++                for (auto &step : plan)
++                    for (auto b : step.back) {
++                        auto mark = [&](Step &x, const Step &y) {
++                            const auto bit = 1u << (types.code(x.label, y.label, b.edge) - 1);
++                            x.need |= bit | ((x.need & bit) << 16);
++                        };
++                        mark(step, plan[b.parent]);
++                        mark(plan[b.parent], step);
++                    }
+@@ -2318,2 +2404 @@
+-                    : !relevant.empty() ? e.label >= el ||
+-                          !relevant[(e.label * vl + vertex_labels[e.id1]) * vl + vertex_labels[e.id2]]
++                    : rows.runs ? !types.code(vertex_labels[e.id1], vertex_labels[e.id2], e.label)
+@@ -2390 +2475,7 @@
+-                for (auto p = delta.scratch[v]; p != Delta::none; p = delta.links[p].next)
++                for (auto p = delta.scratch[v]; p != Delta::none; p = delta.links[p].next) {
++                    if (rows.runs) {
++                        const auto &link = delta.links[p];
++                        const auto bit = 1u << (types.code(vertex_labels[v], link.label, link.edge) - 1);
++                        auto &mask = rows.masks[v];
++                        mask |= bit | ((mask & bit) << 16);
++                    }
+@@ -2391,0 +2483 @@
++                }

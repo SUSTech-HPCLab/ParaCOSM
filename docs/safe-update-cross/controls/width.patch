@@ -1,0 +1,83 @@
+--- mix.cpp
++++ width.cpp
+@@ -1093 +1093 @@
+-        if (keys <= (packThree && !noMasks ? 3 : 2) && d > 2u + keys) {
++        if (keys <= (packThree ? 3 : 2) && d > 2u + keys) {
+@@ -1156,0 +1157,73 @@
++// Minimize the estimated number of distinct suffix keys over connected
++// orders. Two variables remain dependent if a query edge or a possible
++// injectivity conflict crosses the cut. A factored pendant group adds a
++// clique on its parents and the core vertices excluded by its label.
++void orderByWidth(const Graph &q, std::vector<uint> &order, uint keyLimit) {
++    const uint n = order.size();
++    if (n < 6 || n > 12)
++        return;
++    const uint anchor = (1u << order[0]) | (1u << order[1]);
++    uint core = anchor;
++    std::array<uint, 12> adj{}, deps{};
++    std::array<uint, 16> same{}, leaves{}, parents{};
++    for (uint u : order) {
++        const uint l = q.vlabels_[u];
++        if (l >= 16)
++            return;
++        for (auto v : q.GetNeighbors(u))
++            adj[u] |= 1u << v;
++        if (q.GetDegree(u) == 1 && !(anchor & (1u << u))) {
++            if (++leaves[l] > 2)
++                return;
++            parents[l] |= adj[u];
++        } else {
++            core |= 1u << u;
++            same[l] |= 1u << u;
++        }
++    }
++    for (uint u : order) {
++        deps[u] = adj[u] | same[q.vlabels_[u]];
++        for (uint l = 0; l < parents.size(); ++l)
++            if (parents[l] && ((parents[l] | same[l]) & (1u << u)))
++                deps[u] |= parents[l] | same[l];
++    }
++    std::array<int, 4096> cost;
++    std::array<uint8_t, 4096> take;
++    const uint free = core ^ anchor;
++    cost[core] = 0;
++    if (!free)
++        return;
++    uint set = free;
++    do {
++        set = (set - 1) & free;
++        uint mask = anchor | set;
++        uint rem = core ^ mask;
++        uint frontier = 0;
++        for (uint m = rem; m; m &= m - 1)
++            frontier |= deps[std::countr_zero(m)];
++        uint keys = std::popcount(frontier & set);
++        if (keys > keyLimit)
++            keys = std::popcount(set);
++        int best = std::numeric_limits<int>::max();
++        for (uint v : order) {
++            if (!(rem & (1u << v)) || !(adj[v] & mask))
++                continue;
++            const uint back = std::popcount(adj[v] & mask);
++            const int weight = (1 << std::min(2 * keys, 18u));
++            const int value = cost[mask | (1u << v)] + weight * (back > 1 ? 1 : 4);
++            if (value < best) {
++                best = value;
++                take[mask] = v;
++            }
++        }
++        cost[mask] = best;
++    } while (set);
++    auto before = order;
++    size_t d = 2;
++    for (uint m = anchor; m != core; m |= 1u << take[m])
++        order[d++] = take[m];
++    for (auto v : before)
++        if (!(core & (1u << v)))
++            order[d++] = v;
++}
++
+@@ -2562,0 +2636,3 @@
++        if (rows.grouped() && !rows.edge_labels && query.NumEdges() <= query.NumVertices())
++            for (auto &order : orders)
++                orderByWidth(query, order, rows.vertices <= (1u << 21) ? 3 : 2);

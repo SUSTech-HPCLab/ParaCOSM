@@ -1,0 +1,22 @@
+--- joint.cpp
++++ remap.cpp
+@@ -108 +108 @@
+-    std::vector<uint> codes;
++    std::unique_ptr<uint[]> codes;
+@@ -131 +131,3 @@
+-        codes.resize(g.NumVertices());
++        // Parallel first touch. Every element is assigned in the projection.
++        codes.reset(new uint[g.NumVertices()]);
++        largePages(codes.get(), g.NumVertices());
+@@ -133 +135 @@
+-        for (size_t v = 0; v < codes.size(); ++v)
++        for (size_t v = 0; v < g.NumVertices(); ++v)
+@@ -225 +227 @@
+-    const std::vector<uint> &labels;
++    const std::span<const uint> labels;
+@@ -240 +242 @@
+-        : data(g), labels(projection ? projection->codes : g.vlabels_),
++        : data(g), labels(projection ? projection->codes.get() : g.vlabels_.data(), g.NumVertices()),
+@@ -826 +828 @@
+-    void build(const std::vector<InsertUnit> &stream, const std::vector<uint> &labels, size_t threads,
++    void build(const std::vector<InsertUnit> &stream, std::span<const uint> labels, size_t threads,

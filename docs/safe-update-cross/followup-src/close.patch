@@ -1,0 +1,21 @@
+--- candidate.cpp
++++ close.cpp
+@@ -153 +153 @@
+-    uint32_t all = 0;
++    uint32_t all = 0, inner = 0;
+@@ -182,0 +183,2 @@
++                    if (ids.size() > 1)
++                        inner |= 1u << v;
+@@ -2515 +2517 @@
+-        uint best = none, pivot = 0, role = 0, slot = 0;
++        uint best = none, pivot = 0, role = 0, slot = 0, constraints = 0;
+@@ -2549 +2551,8 @@
+-                if (n < best) {
++                // An unfactored leaf may be narrower but cannot close a
++                // cycle. Bind the core first and leave degree counts to
++                // the end, when all injectivity exclusions are known.
++                if (siblings && (types.inner & pending))
++                    continue;
++                const uint links = std::popcount(types.roles[j].adjacent & bound);
++                if (links > constraints || (links == constraints && n < best)) {
++                    constraints = links;

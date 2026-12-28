@@ -1,0 +1,25 @@
+--- touch.cpp
++++ gate.cpp
+@@ -155,0 +156 @@
++    std::array<uint64_t, 256> allowed{};
+@@ -174,0 +176 @@
++                allowed[x] |= uint64_t{1} << (edges[i] & 63);
+@@ -292 +294,7 @@
+-        auto bucket = [&](size_t j) { return runs->code(labels[v], labels[ids[j]], edges[j]); };
++        const auto x = labels[v];
++        const uint64_t filter = runs->allowed[x];
++        auto bucket = [&](size_t j) {
++            if (skipOther && runs->vl > 1 && !(filter & (uint64_t{1} << (edges[j] & 63))))
++                return 0u;
++            return runs->code(x, labels[ids[j]], edges[j]);
++        };
+@@ -318,2 +326,7 @@
+-            if (v + 16 < std::min(vertices, (k + 1) * span))
+-                __builtin_prefetch(adj[v + 16].data());
++            if (v + 16 < std::min(vertices, (k + 1) * span)) {
++                if (runs && skipOther) {
++                    if (usedSource(v + 16))
++                        __builtin_prefetch(data.GetNeighborLabels(v + 16).data());
++                } else
++                    __builtin_prefetch(adj[v + 16].data());
++            }

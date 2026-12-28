@@ -1,0 +1,25 @@
+#!/bin/bash
+set -euo pipefail
+ulimit -c 0
+case "$1" in
+sources|build)
+    for b in cautious buckets fixed;do
+        patch -s -o "$b.cpp" candidate.cpp <"planner/$b.patch"
+    done
+    sha256sum -c planner/digest.sha256
+    if [[ $1 == sources ]];then exit 0;fi
+    ./cc-fast cautious buckets fixed
+    ./linkfast cautious buckets fixed
+    ;;
+pilot)
+    python3 spare.py tune candidatef,cautiousf,bucketsf,fixedf AZ 0:10 16 10 0 3 >exp/tune.log
+    python3 export.py tune >tune.csv
+    python3 tuning_report.py
+    ;;
+extra)
+    python3 screen.py tune_extra candidatef,cautiousf AZ 10:30 16,32 6 0 3 >exp/tune_extra.log
+    python3 export.py tune_extra >tune_extra.csv
+    python3 tuning_report.py
+    ;;
+*) exit 2 ;;
+esac

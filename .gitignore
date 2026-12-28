@@ -1,13 +1,20 @@
-.log
-Test_Learn_Experiment/
-.o
-build
+# Local builds, logs and caches
+build/
 build-*/
+cmake-build-*/
+*.o
+*.log
+__pycache__/
+*.py[cod]
+Test_Learn_Experiment/
+
+# Editor and operating system files
+.DS_Store
 .DS_store
 .vscode/
-__pycache__/
 
-.zip
+# Datasets and archives
+*.graph
 *.zip
 *.tar.gz
 *.tar.bz2
@@ -17,8 +24,6 @@ __pycache__/
 *.tar.lzo
 *.tar.lzma
 *.gz
-# data/*
-*.graph
 
 # Keep raw screening logs/results local; retain only the consolidated,
 # correctness-verified Amazon query set.

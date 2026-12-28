@@ -1,0 +1,6 @@
+#!/bin/bash
+set -euo pipefail
+python3 make_controls.py
+sed -e "s/flags -g0/flags/" compile > compile-control
+bash compile-control viewonly twokey rescan
+sha256sum new old viewonly twokey rescan >controls.sha256

@@ -5,9 +5,11 @@
 #include <atomic>
 #include "matching_executor/matching.h"
 #include "graph_storage/graph.h"
+#ifndef PCSM_CPU_ONLY
 #include "core/gpu/gpu_classifier.h"
 #include "core/gpu/gpu_search.h"
 #include "core/gpu/gpu_bfs_search.h"
+#endif
 
 // Forward declaration
 struct InsertUnit;
@@ -23,6 +25,7 @@ private:
     Graph& data_graph_;
     matching* matching_instance_;
     
+#ifndef PCSM_CPU_ONLY
     // GPU classifier (optional, initialized on demand)
     GPUClassifier gpu_classifier_;
     bool gpu_initialized_ = false;
@@ -34,6 +37,7 @@ private:
     // GPU BFS search engine for BFS-level parallel inter-update
     GPUBFSSearch gpu_bfs_search_;
     bool gpu_bfs_ready_ = false;
+#endif
 
     // Configuration constants
     static constexpr size_t DEFAULT_WINDOW_SIZE = 16;
@@ -46,6 +50,8 @@ public:
      * @param matching_instance Pointer to the matching instance
      */
     InterExecutor(Graph& data_graph, matching* matching_instance);
+    void SafeUpdates(size_t& edges, size_t& changed, size_t& positive, size_t& negative,
+                     std::atomic_bool& stop, size_t threads, const std::string& mode);
     
     /**
      * @brief Destructor
@@ -258,6 +264,7 @@ public:
         size_t num_threads = 8
     );
 
+#ifndef PCSM_CPU_ONLY
     /**
      * @brief GPU-accelerated inter-update batch processing.
      *
@@ -310,6 +317,7 @@ public:
         size_t& negative_num_results_last,
         std::atomic_bool& reach_time_limit
     );
+#endif
 
     /**
      * @brief Versioned inter-update batch: inner-update semantics + full parallelism.
@@ -330,6 +338,7 @@ public:
         size_t num_threads
     );
 
+#ifndef PCSM_CPU_ONLY
     /**
      * @brief GPU BFS versioned: inner-update semantics on GPU with batch parallelism.
      *
@@ -368,6 +377,7 @@ public:
      * @brief Initialize GPU classifier from current query/data graph state.
      */
     void InitGPUClassifier();
+#endif
 
     /**
      * @brief Pipelined batch processing with classify caching + prefetch.

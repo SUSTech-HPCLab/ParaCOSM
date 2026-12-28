@@ -1,0 +1,14 @@
+--- prune.cpp
++++ partial.cpp
+@@ -2886,0 +2887,2 @@
++                if (rows.runs && types.vl > 1 && !(queryTypes & (uint64_t{1} << (e.label & 63))))
++                    continue;
+@@ -2937 +2939 @@
+-            if (delta.sparse)
++            if (delta.sparse && n * headCount < 65536)
+@@ -2995,0 +2998,5 @@
++            if (delta.sparse && headCount * delta.seeds.size() >= 65536) {
++#pragma omp for schedule(static)
++                for (size_t j = 0; j < headCount * delta.seeds.size(); ++j)
++                    delta.snapshots[j] = Delta::none;
++            }

@@ -1,0 +1,75 @@
+--- width.cpp
++++ adaptive.cpp
+@@ -3,0 +4 @@
++#include <cmath>
+@@ -1489,0 +1491,10 @@
++};
++
++// The same query can benefit from different orders at different anchors.
++// Each sample is a real search on a previously unclaimed update. Only
++// the scheduling hint is shared. Counters never publish graph data.
++struct alignas(64) Trial {
++    std::atomic<uint> issued{0}, done{0};
++    std::atomic<uint64_t> sum[2]{};
++    std::atomic<int> choice{-1};
++    static constexpr unsigned samples = 128;
+@@ -2392,0 +2404,2 @@
++    const Plan *alternative = nullptr;
++    Trial *trials = nullptr;
+@@ -2421 +2434,21 @@
+-            extend(plans[index], 2);
++            if (!alternative || alternative[index].empty()) {
++                extend(plans[index], 2);
++                continue;
++            }
++            auto &trial = trials[index];
++            int choice = trial.choice.load(std::memory_order_relaxed);
++            if (choice >= 0) {
++                extend(choice ? alternative[index] : plans[index], 2);
++                continue;
++            }
++            const auto k = trial.issued.fetch_add(1, std::memory_order_relaxed);
++            if (k >= Trial::samples) {
++                extend(plans[index], 2);
++                continue;
++            }
++            const auto begin = Clock::now();
++            extend(k % 2 ? alternative[index] : plans[index], 2);
++            const auto ns = std::chrono::duration_cast<std::chrono::nanoseconds>(Clock::now() - begin).count();
++            trial.sum[k % 2].fetch_add(std::sqrt(std::max<int64_t>(ns, 0)), std::memory_order_relaxed);
++            if (trial.done.fetch_add(1, std::memory_order_acq_rel) + 1 == Trial::samples)
++                trial.choice.store(trial.sum[1].load() * 21 < trial.sum[0].load() * 20, std::memory_order_relaxed);
+@@ -2636,3 +2668,0 @@
+-        if (rows.grouped() && !rows.edge_labels && query.NumEdges() <= query.NumVertices())
+-            for (auto &order : orders)
+-                orderByWidth(query, order, rows.vertices <= (1u << 21) ? 3 : 2);
+@@ -2695,0 +2726,19 @@
++        std::vector<Plan> alternatives;
++        std::unique_ptr<Trial[]> trials;
++        if (indexed && !rows.masks && query.NumVertices() >= 6 && query.NumVertices() <= 12) {
++            auto other = orders;
++            for (auto &order : other)
++                orderByWidth(query, order, rows.vertices <= (1u << 21) ? 3 : 2);
++            if (other != orders) {
++                alternatives = makePlans(query, other);
++                trials.reset(new Trial[orders.size()]);
++                for (size_t i = 0; i < other.size(); ++i) {
++                    if (other[i] == orders[i]) {
++                        alternatives[i].clear();
++                        continue;
++                    }
++                    orderLeaves(alternatives[i], query, other[i]);
++                    prepareSuffixes(alternatives[i], true, rows.vertices <= (1u << 21));
++                }
++            }
++        }
+@@ -2990,0 +3040,2 @@
++            worker.alternative = alternatives.empty() ? nullptr : alternatives.data();
++            worker.trials = trials.get();
+@@ -3227,0 +3279,3 @@
++        size_t alternate = 0;
++        for (size_t i = 0; i < alternatives.size(); ++i)
++            alternate += trials[i].choice.load() == 1;
+@@ -3235 +3289 @@
+-                  << " head_slots=" << headCount << " partitions=" << bands
++                  << " alternate=" << alternate << " head_slots=" << headCount << " partitions=" << bands

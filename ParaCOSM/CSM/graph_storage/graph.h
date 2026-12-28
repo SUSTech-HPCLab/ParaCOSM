@@ -90,6 +90,24 @@ public:
     uint NumELabels() const { return elabel_count_; }
     uint GetDiameter() const;
 
+private:
+    friend class InterExecutor;
+    void InvalidateNeighborCache(uint v) {
+        if (v < hash_adj_.size() && !hash_adj_[v].empty())
+            hash_adj_[v].clear();
+    }
+
+    // Reserve space for a batch without making any edge visible.
+    void ReserveNeighbors(uint v, size_t count) {
+        // Bulk writers bypass AddEdge. Drop the cached row so later lookups
+        // fall back to the sorted adjacency, including newly inserted edges.
+        InvalidateNeighborCache(v);
+        const size_t need = neighbors_[v].size() + count;
+        neighbors_[v].reserve(need);
+        elabels_[v].reserve(need);
+    }
+
+public:
     void AddVertex(uint id, uint label);
     void RemoveVertex(uint id);
     void AddEdge(uint v1, uint v2, uint label);

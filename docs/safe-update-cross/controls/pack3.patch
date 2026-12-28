@@ -1,0 +1,5 @@
+--- mix.cpp
++++ pack3.cpp
+@@ -1093 +1093 @@
+-        if (keys <= (packThree && !noMasks ? 3 : 2) && d > 2u + keys) {
++        if (keys <= (packThree ? 3 : 2) && d > 2u + keys) {

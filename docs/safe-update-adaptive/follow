@@ -1,0 +1,55 @@
+#!/bin/bash
+set -euo pipefail
+ulimit -c 0
+export TMPDIR=$PWD/exp TMP=$PWD/exp TEMP=$PWD/exp
+unset PCSM_SAFE_VERIFY PCSM_SAFE_TRACE OMP_THREAD_LIMIT OMP_PLACES GOMP_CPU_AFFINITY OMP_WAIT_POLICY GOMP_SPINCOUNT
+run() {
+    local select=$1 name=$2;shift 2
+    echo "$(date -u)" "$name"
+    if [[ "$select" = all ]];then
+        python3 screen.py "$name" "$@" >"exp/$name.log"
+    else
+        SELECT=$select python3 control.py "$name" "$@" >"exp/$name.log"
+    fi
+    sed 's/fallbacks exe/fallbacks rescued restarted exe/' adapt_export.py >exp/extra-fields.py
+    python3 exp/extra-fields.py "$name" >"$name.csv"
+    python3 - "$name" <<'PY'
+from adapt_stats import load_all,summary
+import sys
+groups=load_all(sys.argv[1]+'.csv')
+for r in summary(groups,base='switchf'):
+    if r['size']=='all':print(*(r[k] for k in ['ds','binary','t','files','both','base_only','new_only']),round(r.get('ratio',0),4))
+PY
+}
+case "$1" in
+build)
+    python3 sensitivity.py
+    python3 dispatch.py
+    python3 rescue.py
+    ./cc-fast mute margin strict
+    ./cc-fast dispatch rescue strong
+    ./link-eval mute margin strict dispatch rescue strong
+    sha256sum dispatchf rescuef strongf mutef marginf strictf >follow.sha256
+    ;;
+test)
+    cpus=$(for n in 0 1 2 3;do seq $((n*48+32)) 2 $((n*48+46));done|paste -sd,)
+    for b in dispatch rescue strong;do echo "$b"; taskset -c "$cpus" python3 check_adaptive.py "./$b-cli" 24;done
+    ;;
+margin)
+    run previous rtmargin switchf,priorf,mutef,marginf,strictf AZ 0:100 32 10 0 3
+    run all rtmarginaz switchf,priorf,mutef,marginf,strictf AZ 0:10 32 10 0 2
+    run previous rtmarginls switchf,mutef,marginf,strictf LS 0:100 32 25 0 2
+    ;;
+dispatch)
+    run all rtdispatch switchf,dispatchf,goldf LJ,OK 0:30 32 6 0 1
+    ;;
+rescue)
+    run all rtrescue switchf,rescuef,strongf,goldf AZ 0:100 16,32 6 0 1
+    ;;
+outlier)
+    run adverse rtoutlier switchf,goldf,priorf,otherf,rescuef,strongf AZ 0:100 32 20 0 1
+    run adverse rtlongflags switchf,goldf,dispatchf LJ,OK 0:100 32 20 0 2
+    ;;
+*) exit 2 ;;
+esac
+date -u

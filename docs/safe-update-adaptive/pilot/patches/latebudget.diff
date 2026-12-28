@@ -1,0 +1,10 @@
+--- budget.cpp
++++ latebudget.cpp
+@@ -153 +153 @@
+-    uint32_t all = 0, changing = 0;
++    uint32_t all = 0, changing = 0, internal = 0;
+@@ -200,0 +201 @@
++                    if (ids.size() > 1) internal |= 1u << v;
+@@ -2661,0 +2663,2 @@
++                if (siblings && (types.internal & pending))
++                    continue;

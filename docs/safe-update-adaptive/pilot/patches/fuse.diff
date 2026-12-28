@@ -1,0 +1,70 @@
+--- domain.cpp
++++ fuse.cpp
+@@ -209,0 +210 @@
++    uint *summary = nullptr;
+@@ -360 +361 @@
+-        if (masks) {
++        if (masks || summary) {
+@@ -365 +366 @@
+-            masks[v] = mask;
++            (summary ? summary : masks.get())[v] = mask;
+@@ -1541,17 +1542,10 @@
+-    void fill(uint v, const Rows &rows, const Delta &delta) const {
+-        uint have = 0, choices = byLabel[rows.labels[v]];
+-        if (choices) {
+-            const auto off = rows.offsets.get() + rows.stride * v;
+-            for (uint l = 0; l + 1 < rows.stride; ++l) {
+-                const auto n = off[l + 1] - off[l];
+-                have |= (uint(n > 0) | (uint(n > 1) << 16)) << l;
+-            }
+-            for (auto p = delta.scratch[v]; p != Delta::none; p = delta.links[p].next) {
+-                auto bit = 1u << delta.links[p].label;
+-                have |= bit | ((have & bit) << 16);
+-            }
+-            for (auto m = choices; m; m &= m - 1) {
+-                uint i = std::countr_zero(m);
+-                if ((have & need[i]) != need[i])
+-                    choices ^= 1u << i;
+-            }
++    void finish(uint v, const Rows &rows, const Delta &delta) const {
++        auto have = roles[v], choices = byLabel[rows.labels[v]];
++        for (auto p = delta.scratch[v]; p != Delta::none; p = delta.links[p].next) {
++            auto bit = 1u << delta.links[p].label;
++            have |= bit | ((have & bit) << 16);
++        }
++        for (auto m = choices; m; m &= m - 1) {
++            uint i = std::countr_zero(m);
++            if ((have & need[i]) != need[i])
++                choices ^= 1u << i;
+@@ -1560,22 +1553,0 @@
+-    }
+-    void tighten(const Rows &rows, const Delta &delta, size_t threads) {
+-        std::unique_ptr<uint[]> next(new uint[rows.vertices]);
+-#pragma omp parallel for num_threads(threads) schedule(static)
+-        for (uint v = 0; v < rows.vertices; ++v) {
+-            auto choices = roles[v];
+-            if (choices) {
+-                auto off = rows.offsets.get() + rows.stride * v;
+-                uint have = 0;
+-                for (uint j = off[0]; j < off[rows.stride - 1]; ++j)
+-                    have |= roles[rows.targets[j]];
+-                for (auto p = delta.scratch[v]; p != Delta::none; p = delta.links[p].next)
+-                    have |= roles[delta.links[p].to];
+-                for (auto m = choices; m; m &= m - 1) {
+-                    uint i = std::countr_zero(m);
+-                    if ((have & adjacent[i]) != adjacent[i])
+-                        choices ^= 1u << i;
+-                }
+-            }
+-            next[v] = choices;
+-        }
+-        roles.swap(next);
+@@ -2931 +2903,2 @@
+-        if (indexed && !rows.masks && !projection.width && rows.vertices <= (1u << 21) && selected.size() >= 8192)
++        if (indexed && !rows.masks && !projection.width && rows.vertices <= (1u << 21) &&
++            query.NumVertices() >= 8 && selected.size() >= 8192)
+@@ -2932,0 +2906 @@
++        rows.summary = support.roles.get();
+@@ -2994 +2968 @@
+-                    support.fill(v, rows, delta);
++                    support.finish(v, rows, delta);

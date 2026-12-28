@@ -326,8 +326,9 @@ void InterExecutor::BatchUpdates_OpenMP(
                 unsafe_updates++;
             }
         } else {
-            sliding_window_base += window_size;
-            num_e_updates += window_size;
+            const auto consumed = std::min<size_t>(window_size, update_size - sliding_window_base);
+            sliding_window_base += consumed;
+            num_e_updates += consumed;
         }
 
         // if ((update_size - sliding_window_base) % (update_size / 10) < (window_size - 1)) {
@@ -622,7 +623,9 @@ void InterExecutor::ProcessBatchUpdates(
     const size_t update_size = data_graph_.updates_vec_.size();
     
     std::vector<bool> update_safes(window_size + 1, false);
-    
+    std::ofstream trace;
+    if (const auto* path = std::getenv("PCSM_SAFE_TRACE")) trace.open(path);
+
     while (sliding_window_base < update_size) {
         bool is_safes = true;
         size_t min_safe = window_size + 10;
@@ -663,7 +666,10 @@ void InterExecutor::ProcessBatchUpdates(
             size_t positive_num_results_cur = 0, negative_num_results_cur = 0;
             matching_instance_->GetNumPositiveResults(positive_num_results_cur);
             matching_instance_->GetNumNegativeResults(negative_num_results_cur);
-            
+            if (trace.is_open())
+                trace << sliding_window_base - 1 << ' ' << positive_num_results_cur << ' '
+                      << negative_num_results_cur << '\n';
+
             if (positive_num_results_cur != positive_num_results_last || 
                 negative_num_results_cur != negative_num_results_last) {
                 positive_num_results_last = positive_num_results_cur;
@@ -672,8 +678,9 @@ void InterExecutor::ProcessBatchUpdates(
             }
         } else {
             // All updates in this window are safe
-            sliding_window_base += window_size;
-            num_e_updates += window_size;
+            const auto consumed = std::min<size_t>(window_size, update_size - sliding_window_base);
+            sliding_window_base += consumed;
+            num_e_updates += consumed;
         }
     }
 }
@@ -1496,6 +1503,7 @@ void InterExecutor::BatchUpdates_Versioned(
               << "positive: " << total_positive_v << std::endl;
 }
 
+#ifndef PCSM_CPU_ONLY
 // =====================================================================
 // GPU BFS Versioned: inner-update semantics with GPU batch parallelism
 // =====================================================================
@@ -2402,3 +2410,4 @@ void InterExecutor::BatchUpdates_GPU_BFS_Single(
     std::cout << "  total time:    " << total_ms << " ms" << std::endl;
     std::cout << "  pos matches:   " << positive_num_results_last << std::endl;
 }
+#endif

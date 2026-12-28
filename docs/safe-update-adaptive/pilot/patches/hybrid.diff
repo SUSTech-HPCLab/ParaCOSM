@@ -1,0 +1,15 @@
+--- thin.cpp
++++ hybrid.cpp
+@@ -157 +157 @@
+-        uint role, parents, exclude;
++        uint role, parents, exclude, bound;
+@@ -172 +172 @@
+-                steps.push_back({role, roles[role].adjacent & bound, conflict[role] & bound, i + 1 == order.size()});
++                steps.push_back({role, roles[role].adjacent & bound, conflict[role] & bound, bound, i + 1 == order.size()});
+@@ -2739,0 +2740,6 @@
++            return true;
++        }
++        // A broad fanout can make the static order uncompetitive.
++        // Continue from the current prefix with the dynamic kernel.
++        if (width > 128) {
++            typedDfs(step->bound, types.all ^ step->bound);

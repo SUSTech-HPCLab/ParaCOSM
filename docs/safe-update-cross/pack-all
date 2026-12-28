@@ -1,0 +1,23 @@
+#!/bin/bash
+set -euo pipefail
+ulimit -c 0
+mkdir -p exp
+pack_one() {
+ local ds=$1 d=$2 cpu=$3
+ local path=data/$d/data_graph/data.graph updates=data/$d/data_graph/insertion.graph mode=insert
+ if [[ $ds == OK ]];then
+   path=data/orkut/data.graph
+   updates=data/orkut/insertion_resampled_7338348.graph
+   mode=inverse
+ fi
+ sha256sum "$path" "$updates" >exp/$ds.inputs
+ /usr/bin/time -f 'wall=%e rss_kib=%M' taskset -c "$cpu" ./pack "$path" "$updates" "exp/$ds.part" "$mode" >exp/$ds.pack 2>&1
+ mv exp/$ds.part exp/$ds.bin
+ sha256sum exp/$ds.bin >exp/$ds.sha256
+}
+pids=()
+for spec in 'AZ amazon/AZ 32' 'LJ livejournal/LJ 128' 'LS lsbench/lsbench_x1 224' 'OK orkut 320';do
+ pack_one $spec & pids+=($!)
+done
+for p in "${pids[@]}";do wait "$p";done
+cat exp/*.pack

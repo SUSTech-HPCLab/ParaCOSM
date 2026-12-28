@@ -1,0 +1,208 @@
+#pragma once
+
+#include "probe.hpp"
+#include "matching_executor/matching.h"
+
+namespace paracosm::safe_update {
+
+// Input checks, search plans and stable classification precede delta construction.
+struct StreamInfo {
+    bool labelled;
+    uint64_t inputTypes;
+};
+
+inline StreamInfo validateStream(const Graph &graph, bool parallel, size_t threads) {
+    const auto &stream = graph.updates_vec_;
+    // Validate the stream once, including the edge-label summary used
+    // by Rows. Never dereference an invalid endpoint, even on a bad stream.
+    bool invalid = false, missing = false, loops = false, labelled = false;
+    uint64_t inputTypes = 0;
+    const auto nv = graph.NumVertices();
+    const auto &vertex_labels = graph.vlabels_;
+#pragma omp parallel for if(parallel && stream.size() >= 8192) num_threads(threads) schedule(static) reduction(|| : invalid, missing, loops, labelled) reduction(| : inputTypes)
+    for (size_t i = 0; i < stream.size(); ++i) {
+        const auto &e = stream[i];
+        if (e.type != 'e' || !e.is_add) {
+            invalid = true;
+            continue;
+        }
+        if (e.id1 >= nv || e.id2 >= nv || vertex_labels[e.id1] == NOT_EXIST || vertex_labels[e.id2] == NOT_EXIST)
+            missing = true;
+        loops |= e.id1 == e.id2;
+        labelled |= e.label != 0;
+        inputTypes |= uint64_t{1} << (e.label & 63);
+    }
+    if (invalid)
+        throw std::invalid_argument("safe modes require edge insertions");
+    if (missing)
+        throw std::invalid_argument("missing endpoint in insertion stream");
+    if (parallel && loops)
+        throw std::invalid_argument("safe_parallel requires a loop-free insertion stream");
+    return {labelled, inputTypes};
+}
+
+struct PreparedQuery {
+    Orders orders;
+    std::vector<Plan> plans, alternatives;
+    std::vector<Directions> routes;
+    std::vector<Tail> tails;
+    Probe::Dispatch dispatch;
+    std::unique_ptr<Trial[]> trials;
+    bool indexed;
+
+    PreparedQuery(const Graph &query, const Orders &original, const Rows &rows, const EdgeRuns &types)
+        : orders(original) {
+        // Keep the leaf factorization's original core order. A pendant
+        // path can look small to the component heuristic even when it
+        // opens a large product before the cyclic constraints are bound.
+        bool closeCycles = query.NumEdges() > query.NumVertices() && rows.grouped() && !rows.edge_labels;
+        for (uint v = 0; closeCycles && v < query.NumVertices(); ++v)
+            closeCycles = query.GetDegree(v) >= 2;
+        if (closeCycles)
+            for (auto &order : orders)
+                closeComponents(query, order);
+        plans = makePlans(query, orders);
+        const bool grouped = rows.grouped() && !rows.edge_labels;
+        if (grouped)
+            for (size_t i = 0; i < plans.size(); ++i)
+                orderLeaves(plans[i], query, orders[i]);
+        routes = cyclePaths(query, rows, original);
+        if (closeCycles)
+            for (const auto &order : orders)
+                tails.push_back(findTail(query, order, rows.stride - 1));
+        indexed = grouped && routes.empty();
+        if (indexed) {
+            prepareDispatch(rows);
+            prepareAlternatives(query, rows);
+        }
+        if (rows.runs && types.vl != 1)
+            markTypedRequirements(types);
+    }
+
+private:
+    void prepareDispatch(const Rows &rows) {
+        // Only unlabelled edges use this index. Include both orientations,
+        // even if the endpoint labels coincide. The anchor itself has not
+        // been published, so it is excluded from the required labels.
+        for (uint i = 0; i < plans.size(); ++i) {
+            prepareSuffixes(plans[i], !rows.masks, rows.vertices <= (1u << 21));
+            for (size_t j = 2; j < plans[i].size(); ++j) {
+                if (plans[i][j].label >= 16)
+                    continue;
+                for (auto req : plans[i][j].back) {
+                    if (plans[i][req.parent].label < 16) {
+                        auto &need = plans[i][j].need;
+                        const auto bit = 1u << plans[i][req.parent].label;
+                        need |= bit | ((need & bit) << 16);
+                    }
+                    auto &mask = plans[i][req.parent].need;
+                    uint32_t bit = 1u << plans[i][j].label;
+                    mask |= bit | ((mask & bit) << 16);
+                }
+            }
+            auto a = plans[i][0].label, b = plans[i][1].label;
+            if (a < 16 && b < 16) {
+                dispatch[16 * a + b].push_back({i, false});
+                dispatch[16 * b + a].push_back({i, true});
+            }
+        }
+    }
+
+    void prepareAlternatives(const Graph &query, const Rows &rows) {
+        if (rows.masks || query.NumVertices() < 6 || query.NumVertices() > 12)
+            return;
+        auto other = orders;
+        for (auto &order : other)
+            orderByWidth(query, order, rows.vertices <= (1u << 21) ? 3 : 2);
+        if (other != orders) {
+            alternatives = makePlans(query, other);
+            trials.reset(new Trial[orders.size()]);
+            for (size_t i = 0; i < other.size(); ++i) {
+                if (other[i] == orders[i]) {
+                    alternatives[i].clear();
+                    continue;
+                }
+                orderLeaves(alternatives[i], query, other[i]);
+                prepareSuffixes(alternatives[i], true, rows.vertices <= (1u << 21));
+            }
+        }
+    }
+
+    void markTypedRequirements(const EdgeRuns &types) {
+        // Necessary per-vertex requirements. Include the anchor because
+        // typed masks summarize the base plus the entire insertion stream.
+        for (auto &plan : plans)
+            for (auto &step : plan)
+                for (auto b : step.back) {
+                    auto mark = [&](Step &x, const Step &y) {
+                        const auto bit = 1u << (types.code(x.label, y.label, b.edge) - 1);
+                        x.need |= bit | ((x.need & bit) << 16);
+                    };
+                    mark(step, plan[b.parent]);
+                    mark(plan[b.parent], step);
+                }
+    }
+};
+
+inline std::vector<uint> selectUpdates(const Graph &data, const std::vector<std::vector<uint>> &adj,
+                                       matching &engine, const Rows &rows, const EdgeRuns &types,
+                                       bool projected, size_t threads) {
+    const auto &stream = data.updates_vec_;
+    const auto &vertex_labels = data.vlabels_;
+    // All single-edge-label classifications depend only on the two
+    // vertex labels. Use Classify itself to fill this small truth table.
+    std::array<uint, 16> representative{};
+    uint8_t safe_pair[16][16]{};
+    const bool memoize = rows.grouped() && !rows.edge_labels;
+    if (memoize) {
+        size_t missing = rows.stride - 1;
+        representative.fill(NOT_EXIST);
+        for (uint v = 0; v < rows.vertices && missing; ++v) {
+            const auto label = rows.labels[v];
+            if (label < 16 && vertex_labels[v] != NOT_EXIST && representative[label] == NOT_EXIST) {
+                representative[label] = v;
+                --missing;
+            }
+        }
+        for (size_t a = 0; a + 1 < rows.stride; ++a)
+            for (size_t b = 0; b + 1 < rows.stride; ++b)
+                if (representative[a] != NOT_EXIST && representative[b] != NOT_EXIST)
+                    safe_pair[a][b] = engine.Classify(representative[a], representative[b], 0);
+    }
+    std::vector<uint> selected;
+    selected.reserve(stream.size());
+    // Keep filtered positions in disjoint stream slices. Concatenating
+    // them by slice preserves order even when tasks finish out of order.
+    constexpr size_t batch = 2048;
+    const size_t slices = (stream.size() + batch - 1) / batch;
+    std::vector<size_t> sizes(slices);
+    std::unique_ptr<uint[]> candidates(new uint[stream.size()]);
+#pragma omp parallel for schedule(static) num_threads(threads)
+    for (size_t k = 0; k < slices; ++k) {
+        size_t n = 0;
+        for (size_t i = k * batch; i < std::min(stream.size(), (k + 1) * batch); ++i) {
+#if defined(__GNUC__) || defined(__clang__)
+            if (memoize && !projected && i + 24 < stream.size())
+                __builtin_prefetch(adj[stream[i + 24].id1].data());
+#endif
+            const auto &e = stream[i];
+            const bool safe =
+                memoize ? safe_pair[rows.labels[e.id1]][rows.labels[e.id2]]
+                        : rows.runs ? !types.code(vertex_labels[e.id1], vertex_labels[e.id2], e.label)
+                                    : engine.Classify(e.id1, e.id2, e.label);
+            if (!safe) {
+                const auto &ns = adj[e.id1];
+                if (!std::binary_search(ns.begin(), ns.end(), e.id2))
+                    candidates[k * batch + n++] = i;
+            }
+        }
+        sizes[k] = n;
+    }
+    for (size_t k = 0; k < slices; ++k) {
+        auto p = candidates.get() + k * batch;
+        selected.insert(selected.end(), p, p + sizes[k]);
+    }
+    return selected;
+}
+
+} // namespace paracosm::safe_update

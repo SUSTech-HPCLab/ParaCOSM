@@ -1,0 +1,8 @@
+input=7338348 applied=10969 changed=774 pos=191779 final_all_edges=117185083
+a94abb44445cee5b8c51e03ba8e54509141fb02b39d3b645653fa046544a9e76  exp/oracle-OK-7-0-0.trace
+input=4285124 applied=47567 changed=24170 pos=287357488 final_all_edges=42851237
+c02bb00712edcb5ece476a9c8c14dcc8042132a3b5fab551de08cf8fe103309c  exp/oracle-LJ-6-0-0.trace
+input=4096 applied=80 changed=26 pos=460560509 final_all_edges=38570209
+0bee75d146e5a146d3cf898b7c476d4e40f89c2dff626883d0324902e32de19b  exp/oracle-LJ-9-0-4096.trace
+input=2288154 applied=440905 changed=193468 pos=2093762 final_all_edges=20270676
+6acc3c625c0adc048307a09664d9d5ef1b1af1419026c6dda2e78162ce490d97  exp/oracle-LS-7-2-0.trace

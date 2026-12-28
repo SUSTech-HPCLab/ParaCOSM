@@ -1,0 +1,31 @@
+--- start.cpp
++++ duel.cpp
+@@ -2465,4 +2465,21 @@
+-            const auto begin = Clock::now();
+-            extend(k % 2 ? alternative[index] : plans[index], 2);
+-            const auto ns = std::chrono::duration_cast<std::chrono::nanoseconds>(Clock::now() - begin).count();
+-            trial.sum[k % 2].fetch_add(std::sqrt(std::max<int64_t>(ns, 0)), std::memory_order_relaxed);
++            const size_t saved = total, started = work;
++            uint64_t nanos[2], visits[2];
++            size_t answers[2];
++            // Alternate the first plan so both orders get a warm probe.
++            for (unsigned side : {k & 1u, (k & 1u) ^ 1u}) {
++                total = saved;
++                work = started;
++                validSlots = 0;
++                const auto begin = Clock::now();
++                extend(side ? alternative[index] : plans[index], 2);
++                const auto elapsed = Clock::now() - begin;
++                nanos[side] = std::chrono::duration_cast<std::chrono::nanoseconds>(elapsed).count();
++                visits[side] = work - started;
++                answers[side] = total;
++            }
++            if (answers[0] != answers[1])
++                std::abort();
++            for (unsigned side = 0; side < 2; ++side) {
++                const uint64_t score = std::sqrt(std::min<uint64_t>(nanos[side], 1000000));
++                trial.sum[side].fetch_add(score, std::memory_order_relaxed);
++            }
+@@ -2470 +2487 @@
+-                trial.choice.store(trial.sum[1].load() * 21 < trial.sum[0].load() * 20, std::memory_order_relaxed);
++                trial.choice.store(trial.sum[1].load() * 110 < trial.sum[0].load() * 100, std::memory_order_relaxed);

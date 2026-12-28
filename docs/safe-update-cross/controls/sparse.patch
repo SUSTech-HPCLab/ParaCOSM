@@ -1,0 +1,85 @@
+--- typed.cpp
++++ sparse.cpp
+@@ -699,0 +700,6 @@
++    // On sparse streams, each touched vertex already owns a unique
++    // terminal link in scratch. Use its index plus one as the row slot.
++    // Untouched vertices share slot zero (none + 1 wraps to zero).
++    // The slot identifies a vertex only. Visibility still follows the
++    // private list head advanced in exact stream order.
++    bool sparse = false;
+@@ -704,0 +711,5 @@
++        if (sparse) {
++            if (p == none)
++                return;
++            v = p + 1;
++        }
+@@ -1321 +1332,6 @@
+-    uint *head;
++    struct Heads {
++        uint *data;
++        const uint *slots;
++        uint &operator[](uint v) const { return data[slots ? slots[v] + 1u : v]; }
++        const uint *address(uint v) const { return (slots ? slots : data) + v; }
++    } head;
+@@ -1330 +1346 @@
+-        : rows(rows), plans(plans), cap(cap), routes(routes), head(heads), links(delta.links.get()) {
++        : rows(rows), plans(plans), cap(cap), routes(routes), head{heads, delta.sparse ? delta.scratch.get() : nullptr}, links(delta.links.get()) {
+@@ -1869 +1885 @@
+-                        __builtin_prefetch(head + w);
++                        __builtin_prefetch(head.address(w));
+@@ -1952 +1968 @@
+-        Branches job{plan, d, level + 1, pivot, candidates, path, tail, head, home};
++        Branches job{plan, d, level + 1, pivot, candidates, path, tail, head.data, home};
+@@ -2032 +2048 @@
+-            head = job.head;
++            head.data = job.head;
+@@ -2118 +2134 @@
+-                    __builtin_prefetch(head + future);
++                    __builtin_prefetch(head.address(future));
+@@ -2434,2 +2450,4 @@
+-        const bool preTouch = selected.size() > 4 * band &&
+-                              rows.vertices >= (1u << 20) / 4;
++        delta.sparse = selected.size() < rows.vertices / 16;
++        const size_t headCount = delta.sparse ? 2 * selected.size() + 1 : rows.vertices;
++        const bool preTouch = !delta.sparse && selected.size() > 4 * band &&
++                              headCount >= (1u << 20) / 4;
+@@ -2438 +2456 @@
+-            if (rows.vertices > std::numeric_limits<size_t>::max() / sizeof(uint) / n)
++            if (headCount > std::numeric_limits<size_t>::max() / sizeof(uint) / n)
+@@ -2440 +2458 @@
+-            delta.snapshots.reset(new uint[n * rows.vertices]);
++            delta.snapshots.reset(new uint[n * headCount]);
+@@ -2442 +2460 @@
+-                largePages(delta.snapshots.get(), n * rows.vertices);
++                largePages(delta.snapshots.get(), n * headCount);
+@@ -2444 +2462,3 @@
+-                delta.seeds.push_back(delta.snapshots.get() + k * rows.vertices);
++                delta.seeds.push_back(delta.snapshots.get() + k * headCount);
++            if (delta.sparse)
++                std::fill_n(delta.snapshots.get(), n * headCount, Delta::none);
+@@ -2452,2 +2472,2 @@
+-        const size_t alignment = rows.vertices >= huge / 2 ? huge : 16;
+-        const size_t pitch = (rows.vertices + alignment - 1) / alignment * alignment;
++        const size_t alignment = headCount >= huge / 2 ? huge : 16;
++        const size_t pitch = (headCount + alignment - 1) / alignment * alignment;
+@@ -2502 +2522 @@
+-                for (size_t j = 0; j < rows.vertices * delta.seeds.size(); j += huge)
++                for (size_t j = 0; j < headCount * delta.seeds.size(); j += huge)
+@@ -2741 +2761 @@
+-                            std::fill_n(worker.head, rows.vertices, Delta::none);
++                            std::fill_n(worker.head.data, headCount, Delta::none);
+@@ -2743 +2763 @@
+-                            std::copy_n(delta.seeds[lane - 1], rows.vertices, worker.head);
++                            std::copy_n(delta.seeds[lane - 1], headCount, worker.head.data);
+@@ -2746,2 +2766,6 @@
+-                        const auto *endHeads = lane + 1 == bands ? delta.scratch.get() : delta.seeds[lane];
+-                        std::copy_n(endHeads, rows.vertices, worker.head);
++                        if (delta.sparse && lane + 1 == bands)
++                            std::iota(worker.head.data, worker.head.data + headCount, Delta::none);
++                        else {
++                            const auto *endHeads = lane + 1 == bands ? delta.scratch.get() : delta.seeds[lane];
++                            std::copy_n(endHeads, headCount, worker.head.data);
++                        }
+@@ -2893 +2917 @@
+-                  << " partitions=" << bands
++                  << " head_slots=" << headCount << " partitions=" << bands

@@ -478,6 +478,7 @@ void Graph::InsertRow(uint v, const std::vector<uint>& head, const std::vector<u
                       uint* timestamps, std::vector<uint8_t>& inserted) {
     auto& ids = neighbors_[v];
     auto& labels = elabels_[v];
+    InvalidateNeighborCache(v);
     std::fill_n(timestamps, ids.size(), 0u);
     for (uint p = head[v]; p != UINT_MAX; p = next[p]) {
         const uint i = p / 2;

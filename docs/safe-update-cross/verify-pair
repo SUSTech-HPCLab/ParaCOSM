@@ -1,0 +1,21 @@
+#!/bin/bash
+set -euo pipefail
+ulimit -c 0
+testpair() {
+ local ds=$1 n=$2 rank=$3 count=$4 cap=$5 node=$6
+ local query=$(awk -F, -v d="$ds" -v s="$n" -v k="$rank" '$1==d && $2==s && $3==k {print $11}' catalog.csv)
+ local cpus="$(seq -s, $((node*48+32)) 2 $((node*48+46))),$(seq -s, $((node*48+80)) 2 $((node*48+94)))"
+ export GOMP_CPU_AFFINITY="${cpus//,/ }" OMP_NUM_THREADS=16 OMP_PROC_BIND=true OMP_DYNAMIC=FALSE
+ local stem=exp/v-$candidate-$ds-$n-$rank-$count
+ for name in ref "$candidate";do
+    PCSM_SAFE_TRACE="$stem.$name.trace" taskset -c "$cpus" "./$name" exp/"$ds".bin "$query" 16 "$count" "$cap" safe_parallel > "$stem.$name" || { echo timeout "$stem" "$name";return 1; }
+ done
+ cmp "$stem.ref.trace" "$stem.$candidate.trace"
+ echo "matched $stem" "$(wc -l < "$stem.ref.trace")" "$(tail -1 "$stem.$candidate")"
+}
+candidate=$1
+testpair LJ 6 0 0 50 0 & p1=$!
+testpair LS 7 2 0 45 2 & p2=$!
+testpair OK 7 0 0 45 4 & p3=$!
+testpair LJ 9 0 4096 45 6 & p4=$!
+wait $p1;wait $p2;wait $p3;wait $p4

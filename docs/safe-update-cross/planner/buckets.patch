@@ -1,0 +1,23 @@
+--- candidate.cpp
++++ buckets.cpp
+@@ -2454 +2454,13 @@
+-            auto &trial = trials[index];
++            // Separate cheap and expensive first steps. Inspect static
++            // runs only. Head updates are still checked by the DFS.
++            auto width = [&](const auto &step) {
++                size_t n = SIZE_MAX;
++                for (const auto &b : step.back)
++                    n = std::min(n, rows.range(path[b.parent], step.label).size());
++                return n;
++            };
++            auto original = width(plans[index][2]);
++            auto alternate = width(alternative[index][2]);
++            const uint bucket = original > 3 * (alternate + 1) ? 1 :
++                                alternate > 3 * (original + 1) ? 2 : 0;
++            auto &trial = trials[index * 3 + bucket];
+@@ -2779 +2791 @@
+-                trials.reset(new Trial[orders.size()]);
++                trials.reset(new Trial[3 * orders.size()]);
+@@ -3324 +3336 @@
+-        for (size_t i = 0; i < alternatives.size(); ++i)
++        for (size_t i = 0; i < 3 * alternatives.size(); ++i)

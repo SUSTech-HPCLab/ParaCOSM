@@ -1,0 +1,183 @@
+#include "core/inter_executor/inter_executor.h"
+#include "matching_executor/Parallel_GraphFlow/parallel_graphflow.h"
+#include "safe_update/initialize.hpp"
+#include "safe_update/ordered.hpp"
+#include "safe_update/pipeline.hpp"
+#include <fstream>
+
+namespace {
+std::ofstream openTrace() {
+    std::ofstream trace;
+    if (const char *path = std::getenv("PCSM_SAFE_TRACE")) {
+        trace.open(path);
+        if (!trace)
+            throw std::runtime_error("cannot open PCSM_SAFE_TRACE");
+    }
+    return trace;
+}
+} // namespace
+
+void InterExecutor::SafeUpdates(size_t& edges, size_t& changed, size_t& positive, size_t& negative,
+                                std::atomic_bool& stop, size_t threads, const std::string& mode) {
+    using namespace paracosm::safe_update;
+    auto* gf = dynamic_cast<Parallel_Graphflow*>(matching_instance_);
+    const auto& stream = data_graph_.updates_vec_;
+    if (!gf || !threads || gf->homomorphism_ || gf->print_enumeration_results_ ||
+        gf->query_.NumVertices() < 3 || gf->query_.NumVertices() > 32)
+        throw std::invalid_argument("safe modes require parallel_graphflow, fixed vertices, edge insertions, 3-32 query vertices and positive thread count");
+    const auto [labelled, inputTypes] = validateStream(data_graph_, mode == "safe_parallel", threads);
+    if (mode == "safe_parallel") {
+        auto t0 = Clock::now();
+        // This hash may collide. Only disjoint sets establish that
+        // every update is safe, including labels introduced by the stream.
+        uint64_t queryTypes = 0;
+        for (uint v = 0; v < gf->query_.NumVertices(); ++v)
+            for (uint l : gf->query_.GetNeighborLabels(v))
+                queryTypes |= uint64_t{1} << (l & 63);
+        if (!(inputTypes & queryTypes) && !std::getenv("PCSM_SAFE_VERIFY") && !stream.empty()) {
+            openTrace();
+            edges = stream.size();
+            std::cout << "Parallel applied=0 active=0 min_jobs=0 max_jobs=0 jobs=0 head_loads=0"
+                      << " partitions=0 advances=0 splits=0 shared=0 stolen=0 nested=0 nested_candidates=0"
+                      << " relayed=0 max_level=0 remote_candidates=0 remote_borrows=0 domains=0"
+                      << " replica_bytes=0 remote_loads=0 writers=0 search=0 write=0 span_ms=0 begin_ms=0 end_ms=0"
+                      << " algorithm=empty init=0 pipeline=0 tail=0\n";
+            return;
+        }
+        Projection projection(data_graph_, gf->query_, labelled, threads);
+        const auto &query = projection.width ? projection.pattern : gf->query_;
+        EdgeRuns types(data_graph_, query, labelled);
+        Rows rows(data_graph_, query, false, threads, labelled, projection.width ? &projection : nullptr,
+                  types.maxWidth ? &types : nullptr);
+        PreparedQuery plan(query, gf->order_vs_, rows, types);
+        auto selected = selectUpdates(data_graph_, data_graph_.neighbors_, *gf, rows, types,
+                                      projection.width != 0, threads);
+        const bool compact = plan.indexed && !projection.width && rows.vertices <= (1u << 21);
+        Delta delta(rows.vertices, selected.size());
+        Support support;
+        // Amortize a four-byte domain per vertex on long enough streams.
+        // Keep the extra array within 8 MiB and reuse existing row passes.
+        if (compact && !rows.masks && query.NumVertices() >= 8 && selected.size() >= 8192)
+            support.prepare(query, rows.vertices);
+        rows.summary = support.roles.get();
+        LeafIndex index;
+        if (plan.indexed && !rows.masks && selected.size() >= 16384)
+            index.prepare(plan.plans, rows);
+        if (rows.runs && types.vl == 1) {
+            delta.runs.reset(new Delta::Run[2 * selected.size()]);
+            for (const auto &order : plan.orders)
+                types.anchors.emplace_back(order[0], order[1]);
+        }
+        delta.build(stream, rows.labels, threads, selected, rows, data_graph_.neighbors_, index);
+
+        // Allocate heads after Delta::build has removed duplicate insertions.
+        ReplayLayout layout(delta, rows.vertices, selected.size(), threads, compact);
+        Domains domains(delta.nodes);
+        initializeRows(rows, delta, types, support, index, domains, layout, threads,
+                       [&](uint v, size_t n) { data_graph_.ReserveNeighbors(v, n); },
+                       [&](uint v) {
+#if defined(__GNUC__) || defined(__clang__)
+                           __builtin_prefetch(data_graph_.neighbors_[v].data());
+                           __builtin_prefetch(data_graph_.elabels_[v].data());
+#endif
+                       });
+        if (delta.runs) {
+            refine(rows, delta, types, threads);
+            types.compile(plan.orders, inputTypes);
+            plan.trials.reset(new Trial[plan.orders.size()]);
+        }
+        auto trace = openTrace();
+        Pipeline pipeline(threads, selected.size());
+        const double init_ms = elapsedMs(t0);
+        t0 = Clock::now();
+        RowWriter writer{data_graph_.neighbors_, data_graph_.elabels_, rows, delta};
+        pipeline.run(plan, rows, support, index, delta, domains, layout, selected,
+                     gf->max_num_results_, stop, writer, t0);
+        const auto applied = pipeline.applied;
+        // Preserve the additive pipeline metric. span_ms measures the
+        // complete writer interval, including overlap with search.
+        double match_ms = elapsedMs(t0);
+        t0 = Clock::now();
+        data_graph_.edge_count_ += applied;
+        uint labels = data_graph_.elabel_count_;
+        if (applied && !rows.edge_labels)
+            labels = std::max(labels, 1u);
+        size_t sum = gf->num_positive_results_, changes = 0;
+        for (size_t j = 0; j < applied; ++j) {
+            const size_t i = selected[j];
+            if (rows.edge_labels)
+                labels = std::max(labels, stream[i].label + 1);
+            sum += pipeline.counts[j];
+            changes += pipeline.counts[j] != 0;
+            if (trace.is_open())
+                trace << i << ' ' << sum << ' ' << gf->num_negative_results_ << '\n';
+        }
+        if (applied) {
+            data_graph_.elabel_count_ = labels;
+            gf->num_positive_results_ = positive = sum;
+            negative = gf->num_negative_results_;
+            changed += changes;
+            edges = selected[applied - 1] + 1;
+        }
+        double commit_ms = elapsedMs(t0);
+        // The validation run also checks the committed graph. Prefix counts
+        // alone would not reveal a wrong physical insertion position.
+        if (std::getenv("PCSM_SAFE_VERIFY"))
+            verifyGraph(data_graph_, rows, delta);
+        if (applied == selected.size())
+            edges = stream.size();
+        pipeline.report(plan, rows, delta, domains, index, layout, support, init_ms, match_ms, commit_ms);
+        return;
+    }
+
+    const bool tf_mode = mode.starts_with("safe_tf");
+    const bool rescan = mode.ends_with("_rescan");
+    std::unique_ptr<tf::Executor> pool;
+    if (tf_mode) pool = std::make_unique<tf::Executor>(threads);
+    Window flags(stream, *gf, pool.get(), threads);
+    std::unique_ptr<Search> search;
+    if (!mode.ends_with("_outer")) {
+        const char* setting = std::getenv("PCSM_SAFE_THRESHOLD");
+        const size_t threshold = setting ? std::stoul(setting) : 8;
+        search = std::make_unique<Search>(data_graph_,gf->query_,gf->order_vs_,threads,pool.get(),threshold,labelled);
+        gf->safe_layer_ = [&](uint order, const std::vector<uint>& mapping, size_t& result) {
+            result += std::min(gf->max_num_results_-result, search->count(order,mapping));
+        };
+    }
+    ResetLayer reset{gf->safe_layer_};
+    auto trace = openTrace();
+    size_t applied = 0;
+    auto process = [&] {
+        for (size_t cursor = 0; cursor < stream.size() && !stop;) {
+            size_t i = flags.firstUnsafe(cursor, rescan);
+            edges += i-cursor;
+            cursor = i;
+            if (i == flags.end()) continue;
+            const auto& e = stream[i];
+            ApplyUnsafeUpdate(e);
+            ++applied;
+            ++cursor;
+            ++edges;
+            size_t pos, neg;
+            gf->GetNumPositiveResults(pos);
+            gf->GetNumNegativeResults(neg);
+            changed += pos != positive || neg != negative;
+            positive = pos;
+            negative = neg;
+            if (trace.is_open()) trace << i << ' ' << pos << ' ' << neg << '\n';
+        }
+    };
+    // For repeated dispatches, corun keeps the update loop on a worker.
+    // For short cycle joins the caller owns the current graph and can
+    // process it directly after the single parallel classification.
+    if (pool && search && (!search->cycle || rescan)) {
+        tf::Taskflow driver;
+        driver.emplace(process);
+        pool->run(driver).get();
+    } else process();
+    if (search) std::cout << "Search forks=" << search->forks
+                          << " items=" << search->parallel_items
+                          << " cycles=" << search->joined << " retries=" << search->retries << '\n';
+    std::cout << "Safe windows=" << flags.calls << " tested=" << flags.tested
+              << " applied=" << applied << " classify_ms=" << flags.ms << '\n';
+}
