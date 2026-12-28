@@ -2,19 +2,44 @@
 set -euo pipefail
 ulimit -c 0
 case "$1" in
-build)
-    for b in defer close;do
+build|sources)
+    variants=(defer close residual symm four two mixhash)
+    for b in "${variants[@]}";do
         patch -s -o "$b.cpp" candidate.cpp <"followup-src/$b.patch"
     done
-    ./cc-fast defer close
-    ./linkfast close defer sparse
+    python3 sample.py candidate defer residual symm
+    sha256sum -c followup-src/variants.sha256
+    if [[ $1 == sources ]];then exit 0;fi
+    if [[ ! -f sparse.cpp ]];then ./controls/replay sources;fi
+    for b in sparse "${variants[@]}" sample_candidate sample_defer sample_residual sample_symm;do
+        ./cc-fast "$b"
+        ./linkfast "$b"
+    done
     ;;
 diagnose)
     python3 spare.py checkord candidatef,deferf,closef,sparsef LS 0:10 16 7 0 1 >exp/checkord.log
     python3 export.py checkord >checkord.csv
+    python3 spare.py lsdiag candidatef LS 0:10 16 3 2048 1 >exp/lsdiag.log
+    python3 export.py lsdiag >lsdiag.csv
+    sed 's/writers exe/writers calls visited backchecks segments probes sampled exe/' export.py >sample_export.py
+    python3 spare.py sampled sample_candidatef,sample_deferf LS 0:10 16 4 0 1 >exp/sampled.log
+    python3 sample_export.py sampled >sampled.csv
+    for b in residual symm;do
+        python3 spare.py "s$b" "sample_${b}f" LS 0:10 16 4 0 1 >"exp/s$b.log"
+        python3 sample_export.py "s$b" >"s$b.csv"
+        python3 spare.py "p$b" "${b}f" LS 0:10 16 7 0 1 >"exp/p$b.log"
+        python3 export.py "p$b" >"p$b.csv"
+    done
+    python3 spare.py aznew candidatef,fourf,twof,mixhashf AZ 0:10 16 10 0 1 >exp/aznew.log
+    python3 export.py aznew >aznew.csv
+    python3 pilotextra.py residual symm
+    for b in defer residual symm;do
+        ./check-early "$b" | tee "exp/$b-tests.log"
+    done
     ;;
 evaluate)
     python3 screen.py later deferf LS 0:100 16,32 6 0 1 >exp/later.log
     python3 export.py later >later.csv
     ;;
+*) exit 2 ;;
 esac

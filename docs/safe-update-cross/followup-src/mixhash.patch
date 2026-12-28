@@ -1,0 +1,6 @@
+--- candidate.cpp
++++ mixhash.cpp
+@@ -1814 +1814,2 @@
+-        return (x * 337u + y * 38u + tag * 71u) & (validSlots - 1);
++        const uint h = x * 0x9e3779b9u + y * 0x85ebca6bu + uint(tag) * 71u;
++        return (h ^ (h >> 16)) & (validSlots - 1);

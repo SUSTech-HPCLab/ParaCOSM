@@ -1,0 +1,69 @@
+--- candidate.cpp
++++ symm.cpp
+@@ -151 +151 @@
+-    std::array<uint, 32> conflict{}, siblings{};
++    std::array<uint, 32> conflict{}, siblings{}, equivalent{};
+@@ -153 +153 @@
+-    uint32_t all = 0;
++    uint32_t all = 0, inner = 0;
+@@ -182,0 +183,2 @@
++                    if (ids.size() > 1)
++                        inner |= 1u << v;
+@@ -937,0 +940,16 @@
++    // Different labels on an edge to the same role rule out a shared
++    // image in a simple graph, even before that role is bound.
++    for (uint mask = types.all; mask; mask &= mask - 1) {
++        const uint i = std::countr_zero(mask);
++        for (uint todo = types.all; todo; todo &= todo - 1) {
++            const uint j = std::countr_zero(todo);
++            const auto &a = roles[i], &b = roles[j];
++            if (a.adjacent == b.adjacent && a.slot == b.slot)
++                types.equivalent[i] |= 1u << j;
++            for (uint tail = a.adjacent & b.adjacent; tail; tail &= tail - 1) {
++                const auto k = std::countr_zero(tail);
++                if (a.slot[k] != b.slot[k])
++                    types.conflict[i] &= ~(1u << j);
++            }
++        }
++    }
+@@ -2548,0 +2567,5 @@
++                // An unfactored leaf may be narrower but cannot close a
++                // cycle. Bind the core first and leave degree counts to
++                // the end, when all injectivity exclusions are known.
++                if (siblings && (types.inner & pending))
++                    continue;
+@@ -2560 +2583,8 @@
+-        const auto remaining = pending ^ (1u << role);
++        const auto rest = pending ^ (1u << role);
++        uint twins = 0;
++        if (rest && other && !(r.adjacent & pending)) {
++            const auto same = types.equivalent[role] & pending;
++            if ((rest & same) && !(types.conflict[role] & (pending ^ same)))
++                twins = same;
++        }
++        const auto remaining = twins ? 0u : rest;
+@@ -2566,0 +2597 @@
++        size_t count = 0;
+@@ -2578 +2609,3 @@
+-            if (!remaining)
++            if (twins)
++                ++count;
++            else if (!remaining)
+@@ -2597,0 +2631,17 @@
++        }
++        if (twins) {
++            if (count < unsigned(std::popcount(twins)))
++                return;
++            size_t factor = 1;
++            for (uint m = twins; m && factor < cap; m &= m - 1) {
++                factor = factor > cap / count ? cap : factor * count;
++                --count;
++            }
++            if (twins == pending)
++                total += std::min(cap - total, factor);
++            else {
++                const auto before = total;
++                typedDfs(bound, pending ^ twins);
++                const auto added = total - before;
++                total = added > (cap - before) / factor ? cap : before + added * factor;
++            }

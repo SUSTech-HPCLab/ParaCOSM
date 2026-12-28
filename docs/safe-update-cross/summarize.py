@@ -26,6 +26,7 @@ def label(r):
 
 cat={key(r):r for r in read('catalog.csv')}
 shape={key(r):r for r in read('classes.csv')}
+expected={key(r):int(r['expected_applied']) for r in read('eligibility.csv')}
 times=['ms','init','search','write','span_ms','tail','pipeline','head_loads','advances']
 result=['input','applied','pos','neg','changed','edges','final']
 columns=['old16','old32','new16','new32']
@@ -52,8 +53,10 @@ def collapse(rows, reps, cap):
         answers={tuple(int(r[f]) for f in result) for r in g.values() if r['status']=='ok'}
         assert len(answers)<=1,(ident,answers)
         x['input']=int(next(iter(g.values()))['input'])
+        x['expected_applied']=expected[ident]
         if answers:
             x.update(zip(result,answers.pop()))
+            assert x['applied']==x['expected_applied'],ident
             x['all_changes_at_cap']=int(x['changed']>0 and x['pos']==x['changed']*4294967295)
         for col in columns:
             members=[g[col,r] for r in reps]
@@ -111,8 +114,8 @@ def subsets(rows):
         test=[x for x in main if x['rank']>=10]
         groups={'simple':main,'test':test,'novel':[x for x in test if x['rank']==x['class_rank']],
                 'pilot':[x for x in main if x['rank']<10],
-                'test_active':[x for x in test if x.get('applied',0)>0],
-                'test_empty':[x for x in test if x.get('applied')==0],
+                'test_active':[x for x in test if x['expected_applied']>0],
+                'test_empty':[x for x in test if x['expected_applied']==0],
                 'normalized':[x for x in rows if x['ds']==d and x['valid']=='non_simple'],
                 'normalized_test':[x for x in rows if x['ds']==d and x['valid']=='non_simple' and x['rank']>=10]}
         for group,subset in groups.items():

@@ -1,0 +1,73 @@
+--- candidate.cpp
++++ residual.cpp
+@@ -153 +153 @@
+-    uint32_t all = 0;
++    uint32_t all = 0, inner = 0, variable = 0;
+@@ -182,0 +183,2 @@
++                    if (ids.size() > 1)
++                        inner |= 1u << v;
+@@ -2489,0 +2492,10 @@
++    // Static residual edge types never occur in the input. Reuse their
++    // counts across anchors. Clear dynamic results on every new search.
++    // Bound vertices matter only via required edges and injectivity.
++    struct Residual {
++        uint pending, boundary;
++        std::array<uint, 3> ids;
++        size_t count;
++    };
++    std::unique_ptr<Residual[]> fixed, transient;
++    std::vector<unsigned> dirtySlots;
+@@ -2490,0 +2503,38 @@
++        const auto &types = *rows.runs;
++        const bool dynamic = types.variable & pending;
++        if (dynamic && ++work < 64)
++            return typedExpand(bound, pending);
++        if (std::has_single_bit(pending) && (pending & ~types.inner))
++            return typedExpand(bound, pending);
++        uint need = 0, n = 0;
++        std::array<uint, 3> key{};
++        uint hash = pending;
++        for (uint bits = bound; bits; bits &= bits - 1) {
++            const uint i = std::countr_zero(bits);
++            if (!(types.roles[i].adjacent & pending) && !(rows.masks[path[i]] & pending))
++                continue;
++            if (n == key.size())
++                return typedExpand(bound, pending);
++            need |= 1u << i;
++            key[n++] = path[i];
++            hash = hash * 16777619u ^ path[i];
++        }
++        const size_t width = dynamic ? 4096 : 16384;
++        auto &table = dynamic ? transient : fixed;
++        if (!table)
++            table.reset(new Residual[width]{});
++        const auto slot = ((hash ^ (need * 1231u)) * 0x9e3779b9u) >> (dynamic ? 20 : 18);
++        auto &entry = table[slot];
++        if (entry.pending == pending && entry.boundary == need && entry.ids == key) {
++            total += std::min(cap - total, entry.count);
++            return;
++        }
++        const auto before = total;
++        typedExpand(bound, pending);
++        if (total < cap || before == 0) {
++            if (dynamic && !entry.pending)
++                dirtySlots.push_back(slot);
++            entry = {pending, need, key, total - before};
++        }
++    }
++    void typedExpand(uint32_t bound, uint32_t pending) {
+@@ -2548,0 +2599,5 @@
++                // An unfactored leaf may be narrower but cannot close a
++                // cycle. Bind the core first and leave degree counts to
++                // the end, when all injectivity exclusions are known.
++                if (siblings && (types.inner & pending))
++                    continue;
+@@ -2600,0 +2656,3 @@
++        for (auto k : dirtySlots)
++            transient[k].pending = 0;
++        dirtySlots.clear();
+@@ -2844,0 +2903,4 @@
++            for (uint i = 0; i < query.NumVertices(); ++i)
++                for (uint type : query.GetNeighborLabels(i))
++                    if (inputTypes & (uint64_t{1} << (type & 63)))
++                        types.variable |= 1u << i;

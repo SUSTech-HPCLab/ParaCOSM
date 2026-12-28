@@ -1,0 +1,10 @@
+#!/bin/bash
+set -euo pipefail
+export PYTHONPATH=$PWD/ParaCOSM/CSM/scripts OMP_WAIT_POLICY=PASSIVE
+b=$1
+cp "$b.cpp" "$b-cli.cpp"
+./cc "$b-cli"
+for v in 0 1;do
+ if [[ $v == 1 ]];then export PCSM_SAFE_VERIFY=1;else unset PCSM_SAFE_VERIFY;fi
+ taskset -c 32-47,80-95 python3 check_projection.py "./$b-cli"
+done

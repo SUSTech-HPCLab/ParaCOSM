@@ -13,9 +13,9 @@ if [[ $stage == setup ]];then
     cd "$work"
     mkdir exp
     ln -s "$data" data
-    cp "$here"/{*.cpp,*.py,*.sha256,cc,cc-fast,build-tools,linkfast,pack-all,heldout,suite,sanitize,verify-pair,cli-check,cli-more,oracle-check,check-window,legacy-fix,followup} .
+    cp "$here"/{dashboard.html.in,*.cpp,*.py,*.sha256,cc,cc-fast,build-tools,linkfast,pack-all,heldout,suite,sanitize,verify-pair,cli-check,cli-more,check-early,oracle-check,check-window,legacy-fix,followup} .
     cp -r "$here"/{controls,followup-src} .
-    chmod +x cc cc-fast build-tools linkfast pack-all heldout suite sanitize verify-pair cli-check cli-more oracle-check check-window legacy-fix followup controls/replay followup-src/run
+    chmod +x cc cc-fast build-tools linkfast pack-all heldout suite sanitize verify-pair cli-check cli-more check-early oracle-check check-window legacy-fix followup controls/replay followup-src/run
 else
     cd "$work"
 fi
@@ -52,6 +52,11 @@ setup)
     g++-12 -O3 audit.cpp -o audit
     ./audit AZ LJ LS OK >audit.csv
     cmp audit.csv "$here/audit.csv"
+    g++-12 -std=c++20 -O3 labels.cpp -o labels
+    ./labels AZ LJ LS OK >labels.csv
+    cmp labels.csv "$here/labels.csv"
+    python3 eligibility.py >eligibility.csv
+    cmp eligibility.csv "$here/eligibility.csv"
     ;;
 controls) ./controls/replay ;;
 checks)
@@ -84,8 +89,15 @@ held)
     python3 export.py first held >trials.csv
     ;;
 repeat|long|scale) ./followup "$stage" ;;
+secondary)
+    ./followup-src/run build
+    ./followup-src/run diagnose
+    ;;
+later) ./followup-src/run evaluate ;;
 analyze)
+    python3 crosscheck.py | tee crosscheck.txt
     python3 summarize.py
+    python3 dashboard.py
     ;;
 *) echo "Unknown stage $stage";exit 2 ;;
 esac

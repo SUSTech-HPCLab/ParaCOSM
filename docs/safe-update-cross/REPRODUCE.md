@@ -35,4 +35,6 @@ bash "$script" analyze
 
 输入长度 input 为实际消费流长度。limit 为 0 代表全流，cap 是按秒计的匹配限时。applied 是通过分类且需要实际更新的边数，changed 是有非零结果的更新数，pos/neg 为累计正负匹配。计时毫秒列 ms、init、search、write、tail 分别是增量匹配、引擎内部初始化、搜索、未被搜索覆盖的写入、最后的结果归并。span_ms 记录写入开始到最后一个写线程结束的时间，与搜索有重叠。pipeline 包含 search 与 write。ms 还包含输入校验、内存释放等，不能把阶段相加后当作完整耗时。空路径可以在验证更新类型后直接返回，阶段时钟为零，ms 仍包含实际付出的工作。
 
-汇总表中 speed16 和 speed32 指同线程基线与候选之比，scale_old 和 scale_new 指同一版本 16 与 32 线程之比。pairs 为双边完成数，a_only、b_only 分别只有分子配置、分母配置完成，wins 表示分母配置更快。ratio 为配对总用时之比，median 和 geomean 按文件计算。Mupdates_s 以输入流长度计，不等于每秒物理写边数。common 列只使用四个配置都完成的交集。restricted_mean 以相同限时截断所有观测，只用于限时内的服务成本比较。test_active/test_empty 需要至少一次完成以观测 applied，unknown_applied 不能归为空查询。
+汇总表中 speed16 和 speed32 指同线程基线与候选之比，scale_old 和 scale_new 指同一版本 16 与 32 线程之比。pairs 为双边完成数，a_only、b_only 分别只有分子配置、分母配置完成，wins 表示分母配置更快。ratio 为配对总用时之比，median 和 geomean 按文件计算。Mupdates_s 以输入流长度计，不等于每秒物理写边数。common 列只使用四个配置都完成的交集。restricted_mean 以相同限时截断所有观测，只用于限时内的服务成本比较。test_active/test_empty 分别使用独立算出的正数和零条相关更新。eligibility.py 按无序端点标签对及边标签统计原始更新流，再与查询的不同标签三元组求交。四条流已验证无重复、无已存在的边，故这个数应等于正常返回时的 applied。unknown_applied 是没有一次成功返回可查验的文件数。独立分类只用于分组，不填补匹配结果与时间。
+
+analyze 会运行 crosscheck.py、summarize.py 和 dashboard.py。将已发布的 CSV、Python 源码与 dashboard.html.in 放在同一目录即可离线运行这三条命令。若已安装 Node.js，还可运行 `python3 check-view.py Cross.html` 检查页面筛选与数据处理。附加对照与命令见 [SECONDARY.md](SECONDARY.md)。

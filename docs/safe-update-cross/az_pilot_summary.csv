@@ -1,0 +1,5 @@
+reference,variant,files,completed,both,lost,gained,common_active,active_wins,base_ms,variant_ms,base_search,variant_search,base_visited,variant_visited
+candidatef,candidatef,50,50,50,0,0,50,0,20653.971515,20653.971515,19598.039912,19598.039912,,
+candidatef,fourf,50,50,50,0,0,50,11,20653.971515,20508.094049,19598.039912,19451.272931,,
+candidatef,mixhashf,50,50,50,0,0,50,18,20653.971515,20199.923795,19598.039912,19134.328192,,
+candidatef,twof,50,50,50,0,0,50,21,20653.971515,20783.661374,19598.039912,19703.549284,,
