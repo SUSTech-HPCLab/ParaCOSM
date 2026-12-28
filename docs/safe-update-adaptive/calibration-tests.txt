@@ -1,0 +1,9 @@
+interleave
+96 checks OK, selections typed / unlabelled 140 39
+2 staged typed row checks OK
+relax
+96 checks OK, selections typed / unlabelled 130 19
+2 staged typed row checks OK
+wider
+96 checks OK, selections typed / unlabelled 135 30
+2 staged typed row checks OK

@@ -27,7 +27,7 @@ flags = list(s.read(out / "regressions.csv"))
 adverse = {s.key(r) for r in flags}
 previous = {s.key(r) for r in s.read("regressions.csv")}
 hashes = {}
-for file in ["adaptive.sha256", "follow.sha256"]:
+for file in ["adaptive.sha256", "follow.sha256", "recalibrate.sha256"]:
     if not (data / file).exists():
         continue
     for row in (data / file).read_text().splitlines():
@@ -99,6 +99,18 @@ def all_results():
         return {k for k in (previous if old else adverse) if k[0] in ds}
 
     both = [16, 32]
+    yield from collect("rtrecheck", flagged(["AZ"]), "switchf interleavef relaxf widerf", [32], 20, 1)
+    yield from collect(
+        "rttransfer",
+        {k for k in valid(["AZ", "LJ", "LS", "OK"], 14) if k[2] >= 10},
+        "switchf interleavef",
+        both,
+        6,
+        1,
+    )
+    yield from collect("rtconfirm32", valid(["AZ"], 100), "switchf interleavef widerf", [32], 6, 1)
+    yield from collect("rtnarrow", valid(["AZ"], 100), "switchf interleavef relaxf widerf", [16], 6, 1)
+    yield from collect("rtrebalance", valid(["AZ"], 100), "switchf interleavef relaxf widerf", [32], 6, 1)
     yield from collect("rtadverse", adverse, "switchf goldf", both, 6, 3)
     yield from collect(
         "rtoutlier", flagged(["AZ"]), "switchf goldf priorf otherf rescuef strongf", [32], 20, 1
@@ -114,3 +126,14 @@ def all_results():
 
 
 s.save(out / "follow_summary.csv", all_results())
+
+if (data / "recheck_trace.csv").exists():
+    traces = list(s.read(data / "recheck_trace.csv"))
+    by = {}
+    for row in traces:
+        k = s.key(row)
+        assert row["status"] in ("ok", "timeout")
+        if row["status"] == "ok":
+            assert int(row["pos"]) == answers[k][4] and int(row["applied"]) == a.applied[k]
+            assert row["sha256"] == by.setdefault(k, row["sha256"])
+    print(len(traces), "trace attempts", sum(r["status"] == "ok" for r in traces), "matched")

@@ -16,8 +16,8 @@ if [[ "$stage" == setup ]];then
     cp "$here"/{ablate,adapt_stats,adapt_export,control,matrix,trace_table,graph_checks,check_retries}.py .
     cp "$here"/{tests-adaptive,stress-tests,controls-adaptive,link-eval,engine.txt} .
     cp "$here/pilot/azfirst.csv" .
-    cp "$here"/{follow,dispatch.py,sensitivity.py,rescue.py} .
-    chmod +x follow
+    cp "$here"/{follow,dispatch.py,sensitivity.py,rescue.py,rebalance.py,recalibrate,recheck_trace.py} .
+    chmod +x follow recalibrate
     cp "$cross/regressions.csv" .
     chmod +x tests-adaptive stress-tests controls-adaptive link-eval
     python3 ablate.py
@@ -35,6 +35,7 @@ case "$stage" in
     main|rep|long) python3 matrix.py "$stage" ;;
     az|ls|prior) ./controls-adaptive "$stage" ;;
     adverse) cp report/regressions.csv adaptive_flags.csv; ./controls-adaptive adverse ;;
+    variants) ./recalibrate build ;;
     extras)
         ./follow build
         ./follow test | tee follow-tests.txt
@@ -42,6 +43,20 @@ case "$stage" in
         ./follow rescue
         ./follow margin
         ./follow dispatch
+        ./recalibrate build
+        ./recalibrate flags
+        ./recalibrate broad
+        ./recalibrate narrow
+        python3 recheck_trace.py >exp/recheck_trace.log
+        cpus=$(for n in 0 1 2 3;do seq $((n*48+32)) 2 $((n*48+46));done|paste -sd,)
+        for b in interleave relax wider;do
+            echo "$b"
+            taskset -c "$cpus" python3 check_adaptive.py "./$b-cli" 24
+        done | tee calibration-tests.txt
+        python3 screen.py rtconfirm32 widerf,interleavef,switchf AZ 0:100 32 6 0 1 >exp/rtconfirm32.log
+        python3 adapt_export.py rtconfirm32 >rtconfirm32.csv
+        python3 screen.py rttransfer switchf,interleavef AZ,LJ,LS,OK 10:14 16,32 6 0 1 >exp/rttransfer.log
+        python3 adapt_export.py rttransfer >rttransfer.csv
         ;;
     report) python3 "$here/report.py" --data . --out report ;;
     *) echo "Unknown stage $stage" >&2; exit 2 ;;

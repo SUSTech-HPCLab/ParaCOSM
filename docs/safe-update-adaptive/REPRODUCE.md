@@ -50,3 +50,21 @@ python3 docs/safe-update-adaptive/report.py --out /tmp/pcsm-adaptive-report
 [suite](tests-adaptive) 比较每个已应用前缀的输出并核对写回，覆盖原测试、随机小图独立枚举、强制回退、按类型压缩邻接、标签冲突、稀疏 ID、重复更新、单次截断和 NUMA 窃取。小图复制成互不相连的分量以触发并行路径。sanitizers 只对改动的翻译单元打开 ASan 与 UBSan，关闭泄漏检查。[逐更新测试](trace_table.py) 对排名 0–2 的简单连通输入同时运行 4,096 条前缀与完整流，使用 16 线程、12 秒闹钟。两版均完成时比较轨迹。另有 [32 线程的普通和写图校验路径](graph_checks.py)，每个数据集选一份有更新的输入。
 
 [消融](ablate.py) 只改变新增配对选择路径。priorf 固定默认，otherf 固定尝试备选，带类型的固定备选仍保留超预算时逐次回退。nofilterf 保留角色位图的构建但跳过剪枝。stressf 把工作量阈值降低到 256 和 1，只做正确性测试。az、ls、prior 的输入和时限可查 [controls-adaptive](controls-adaptive)。[早期负结果和构建方式](pilot/README.md) 单列。开发集、历史回退组和第一个版本的正式评价集存在交集，不能把它们加总成独立样本。
+
+## 后续验证
+
+[follow](follow) 与 [recalibrate](recalibrate) 只生成实验用的对照翻译单元，不改变主实验程序。额外控制比较从已冻结的 switch.cpp 生成。编译出的二进制仍链接同一个驱动与通用对象。各实验都和同一轮、同一通道的 switchf 对照，不能拿另一轮的耗时相除。判定异常的试验组有意选取首轮表现不佳的文件，受选择偏差和均值回归影响。编译部分变体时使用了备用核心。
+
+按上述顺序执行 adverse 与 extras，然后运行 report。已有 CSV 时仅需执行本页的 Python 报告命令。[follow_report.py](follow_report.py) 会校验各组的输入集合、线程、时限、重复、通道、二进制摘要和已完成的答案。诊断脚本的主比较表 [follow_summary.csv](follow_summary.csv) 以 switchf 为基准，ratio 为 switchf 时间除以对照时间，大于 1 表示对照更快。每组仅看有相关更新的文件。对照表 [policies.csv](policies.csv) 则提供 control_ms / adaptive_ms 和 control_search / adaptive_search，大于 1 表示自适应更快。两表保留两侧原始合计，不能混用比值方向。
+
+## 只编译交替采样对照
+
+在已经完成 setup 的同一 WORK 内，可以跳过补充测量，直接运行以下命令。产物 interleave-cli 和 switch-cli 使用相同的命令行参数，前者仅将紧凑分组路径换回不同更新上的交替采样，单顶点标签的类型搜索保留新配对策略。两者都不读取输入名称来做选择。构建流程依赖 GNU Make 的 CMake 链接文件。以下示例假设已经设置 QUERY、GRAPH、UPDATES。
+
+```bash
+bash docs/safe-update-adaptive/run.sh variants
+"$WORK/interleave-cli" -a parallel_graphflow -m safe_parallel -t 32 \
+    -q "$QUERY" -d "$GRAPH" -u "$UPDATES" --report-initial 0 --auto-tuning 0
+```
+
+[逐更新对照](recheck_trace.py)根据 20 秒组中的双方完成情况确定复查集合，开启写图验证和逐更新输出。该阶段的耗时含校验开销，不用于合计性能。校准试验的 16 线程和 32 线程分开运行。最后再调整程序顺序复测 Amazon 32 线程，并用四个数据集排名 10–13 的固定子集检查交替采样对照。所有补充试验都保留各自的基线。
