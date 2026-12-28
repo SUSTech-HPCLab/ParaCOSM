@@ -35,36 +35,20 @@ In this paper, we present `ParaCOSM` (Parallel COntinuous Subgraph Matching), an
 
 ## Quick Start
 
-### Compiling
+Build the C++20 command-line matcher with CMake 3.16+, OpenMP and oneTBB.
+Taskflow headers are included. These commands start at the repository root.
 
-
-Our framework requires c++17 and intel icpx with onetbb. One can compile the code by executing the following commands. 
-
-```shell
-source /path/to/intel/oneAPI/setvars.sh
-cd ParaCOSM/CSM/
-mkdir build && cd build
-cmake .. -DCMAKE_BUILD_TYPE=Release
-make -j
+```sh
+cd ParaCOSM/CSM
+cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
+cmake --build build --target csm -j 8
+./build/bin/csm --help
 ```
 
-
-### Execution
-
-After a successful compilation, the binary file is created under the `build/` directory. One can execute CSM using the following command.
-
-```shell
-build/csm -q <query-graph-path> -d <data-graph-path> -u <update-stream-path> -a <algorithm>
-```
-
-where `<algorithm>` is chosen from `parallel_graphflow`, `parallel_turboflux`, and `parallel_symbi` etc.
-
-
-```shell
-build/csm -q <query-graph-path> -d <data-graph-path> -u <update-stream-path> -a <algorithm> --max-results 1 --time-limit 3600
-```
-
-
+See the [build and test guide](ParaCOSM/CSM/README.md) for a runnable example.
+For insertion streams with fixed vertices, use `-a parallel_graphflow -m safe_parallel`.
+The [Safe Update guide](ParaCOSM/CSM/core/inter_executor/README.md) describes
+the ordered OpenMP and Taskflow modes, the parallel engine and their input limits.
 
 ### Input File Format
 Both the input query graph and data graph are vertex- and edge-labeled. Each vertex is represented by a distinct unsigned integer (from 0 to 4294967295). There is at most one edge between two arbitrary vertices. 
@@ -110,23 +94,19 @@ e 2 3 2
 ```
 
 
-## Develop Guide
+## Repository guide
 
-We welcome and value any contributions and collaborations. 
-To add your new algorithm, you only need to modify two major funcions in the according files:
+| Area | Start here |
+| --- | --- |
+| CLI and algorithms | [Argument handling and dispatch](ParaCOSM/CSM/matching_executor/main.cpp) · [Matcher implementations](ParaCOSM/CSM/matching_executor/) |
+| Execution | [Inter-update execution](ParaCOSM/CSM/core/inter_executor/) · [Inner-update kernels](ParaCOSM/CSM/core/inner_executor/) |
+| Storage and inputs | [Graph representation](ParaCOSM/CSM/graph_storage/) · [Data formats](data/README.md) |
+| Development | [CMake targets](ParaCOSM/CSM/CMakeLists.txt) · [Regression tests](ParaCOSM/CSM/tests/) |
+| Research | [Safe Update experiment index](docs/README.md) · [Tutorials](tutorial/README.md) |
 
-1. ParaCOSM/matching_executor/XX
-
-Here you can add your own single thread CSM algorithms, or select a base algorithm like `Graphflow` for further development.
-
-2. ParaCOSM/core/FindMatchesKernel
-
-Here you can use several parallel kernels for boosting the algorithms, or implement your own kernel using the modules.
-
-
-
-
-
+To add a matcher, implement the [matching interface](ParaCOSM/CSM/matching_executor/matching.h),
+register the CLI option and add its sources to the corresponding CMake target.
+The Makefile delegates to CMake.
 
 ## Dataset
 

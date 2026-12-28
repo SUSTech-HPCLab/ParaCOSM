@@ -1,79 +1,57 @@
+# ParaCOSM matcher
 
-# ParaCOSM: Parallel Framework for Accelerating Continuous Subgraph Matching
+Run the following commands from `ParaCOSM/CSM` on Linux. Install CMake 3.16 or
+newer, a C++20 compiler with OpenMP, and oneTBB development headers and libraries.
+The repository includes Taskflow. Python 3 runs the integration tests.
 
+## Build
 
-Haibin Lai, Sicheng Zhou, Site Fan, Zhuozhao Li*
-
-## Compile
-
-
-Our framework requires c++17 and intel icpx with onetbb. One can compile the code by executing the following commands. 
-
-```shell
-source /path/to/intel/oneAPI/setvars.sh
-mkdir build && cd build
-cmake .. -DCMAKE_BUILD_TYPE=Release
-make -j
+```sh
+cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
+cmake --build build --target csm -j 8
+./build/bin/csm --help
 ```
 
+To select a compiler, set `CXX=g++-12` or `CXX=icpx` on the first configure
+command. Source the oneAPI environment before using `icpx`. Use a separate
+build directory when changing compilers. The Makefile runs the same CMake
+targets. Running `make -j8` also creates the legacy `build/csm` symlink in a
+fresh build directory.
 
-## Execute
+## Run a triangle insertion
 
-After a successful compilation, the binary file is created under the `build/` directory. One can execute CSM using the following command.
+The example closes one triangle. Distinct vertex labels give one injective
+mapping. The update stream uses the same edge format as the initial graph.
 
-```shell
-build/csm -q <query-graph-path> -d <data-graph-path> -u <update-stream-path> -a <algorithm>
+```sh
+work=$(mktemp -d)
+printf 'v 0 0\nv 1 1\nv 2 2\ne 0 1 0\ne 1 2 0\n' > "$work/data"
+printf 'e 0 2 0\n' > "$work/updates"
+cat "$work/data" "$work/updates" > "$work/query"
+./build/bin/csm -q "$work/query" -d "$work/data" -u "$work/updates" \
+  -a parallel_graphflow -m safe_parallel -t 16 --auto-tuning 0 --report-initial 0
 ```
 
-where `<algorithm>` is chosen from `parallel_graphflow`, `parallel_turboflux`, and `parallel_symbi` etc.
+Expect `1 positive matches.` and `1 edge updates.` See [input formats](../../data/README.md)
+and [Safe Update modes](core/inter_executor/README.md). Other matchers include
+`parallel_turboflux` and `parallel_symbi`.
 
+## Test
 
-```shell
-build/csm -q <query-graph-path> -d <data-graph-path> -u <update-stream-path> -a <algorithm> --max-results 1 --time-limit 3600
+```sh
+cmake --build build --target check-safe-update -j 8
+# Or run specific checks after building the targets.
+(cd build && ctest -R 'safe_update[.](adaptive|invariants|partitions)$' --output-on-failure)
 ```
 
-## Input File Format
-Both the input query graph and data graph are vertex- and edge-labeled. Each vertex is represented by a distinct unsigned integer (from 0 to 4294967295). There is at most one edge between two arbitrary vertices. 
+`make check` also runs the full suite. The [test registry](tests/SafeUpdateTests.cmake)
+wires the [C++ invariants](tests/safe_update_invariants.cpp) and the existing
+[Python checks](scripts/) into CTest. Tests generate their inputs locally and
+need no downloaded datasets. Linux adds the leaf-index and NUMA placement
+checks. CTest skips the placement check when two suitable nodes are unavailable.
+Use `-DBUILD_TESTING=OFF` to configure a build without tests.
 
-### Query Graph
-
-Each line in the query graph file represent a vertex or an edge.
-
-1. A vertex is represented by `v <vertex-id> <vertex-label>`;
-2. An edge is represented by `e <vertex-id-1> <vertex-id-2> <edge-label>`.
-
-The two endpoints of an edge must appear before the edge. For example, 
-
-```
-v 0 0
-v 1 0
-e 0 1 0
-v 2 1
-e 0 2 1
-e 2 1 2
-```
-
-### Initial Data Graph
-
-The initial data graph file has the same format as the query graph file.
-
-### Graph Update Stream
-
-Graph update stream is a collection of insertions and deletions of a vertex or an edge.
-
-1. A vertex insertion is represented by `v <vertex-id> <vertex-label>`;
-2. A vertex deletion is represented by `-v <vertex-id> <vertex-label>`;
-3. An edge insertion is represented by `e <vertex-id-1> <vertex-id-2> <edge-label>`;
-4. An edge deletion is represented by `-e <vertex-id-1> <vertex-id-2> <edge-label>`;
-
-The vertex or edge to be deleted must exist in the graph, and the label must be the same as that in the graph. If an edge is inserted to the data graph, both its endpoints must exist. For example,
-
-```
-v 3 1
-e 2 3 2
--v 2 1
--e 0 1 0
-```
+For historical benchmarks, use the [experiment index](../../docs/README.md).
 
 ## Acknowledgement
 

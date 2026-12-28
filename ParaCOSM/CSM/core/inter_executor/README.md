@@ -1,149 +1,37 @@
-# InnerExecutor Class
+# InterExecutor
 
-## Overview
+[命令行入口](../../matching_executor/main.cpp) 根据 `-m` 选择更新方式。[InterExecutor](inter_executor.h) 持有数据图引用和匹配器指针。[inter_executor.cpp](inter_executor.cpp) 实现普通批处理、队列等模式，[safe_updates.cpp](safe_updates.cpp) 实现 Safe Update 的入口。单次匹配内部的通用并行内核见 [InnerExecutor](../inner_executor/README.md)。
 
-The `InnerExecutor` class is a **direct implementation** that inherits from the `matching` base class, providing a simplified interface for graph matching operations. It maintains the inheritance hierarchy from the existing matching architecture while offering enhanced functionality.
+## 选择运行模式
 
-## Features
+Safe Update 使用 `-a parallel_graphflow`，要求固定顶点、仅插入边、正线程数和 3–32 个顶点的连通查询。匹配要求单射，不支持打印每个匹配。并行路径还要求插入流无自环。见[可运行的三角形示例](../../README.md)。
 
-- **Inheritance-based Design**: Directly inherits from `matching` base class, maintaining architectural consistency
-- **Simplified Interface**: Easy-to-use methods for common graph matching operations
-- **Error Handling**: Comprehensive exception handling with meaningful error messages
-- **Resource Management**: Automatic management of data structures and thread pools
-- **Flexible Configuration**: Configurable parameters for threads, auto-tuning, and output options
-- **Parallel Processing**: Built-in support for multi-threaded graph operations
+| 参数 | 执行方式 |
+| --- | --- |
+| `safe_parallel` | OpenMP 并行处理多个更新，每个搜索只看到该更新之前的有效插入 |
+| `safe_omp`、`safe_tf` | 分别用 OpenMP、Taskflow 做分类和搜索，调用者按输入顺序应用更新 |
+| `safe_omp_outer`、`safe_tf_outer` | 保留分类，使用匹配器默认的单次更新搜索 |
+| `safe_omp_rescan`、`safe_tf_rescan` | 重新扫描最多 160 条的窗口，用于对照分类成本 |
 
-## Class Hierarchy
+## 沿一次并行更新读代码
 
-```
-matching (base class)
-    ↓
-InnerExecutor (derived class)
-```
+| 阶段 | 主要实现 | 需要保持的条件 |
+| --- | --- | --- |
+| 校验、规划和筛选 | [prepare.hpp](safe_update/prepare.hpp) · [plan.hpp](safe_update/plan.hpp) | 校验端点后再访问邻接。分片筛选保留流顺序 |
+| 初始化 | [rows.hpp](safe_update/rows.hpp) · [delta.hpp](safe_update/delta.hpp) · [initialize.hpp](safe_update/initialize.hpp) | 重复边保留首次出现。全流角色掩码只用于排除候选 |
+| 分区和回放 | [scheduler.hpp](safe_update/scheduler.hpp) · [replay.hpp](safe_update/replay.hpp) | 双向取任务共用一个原子计数。搜索第 j 条有效插入前恢复前 j 条的状态 |
+| 并行搜索 | [pipeline.hpp](safe_update/pipeline.hpp) · [probe.hpp](safe_update/probe.hpp) · [trial.hpp](safe_update/trial.hpp) | 同一前缀上的两次试跑只计一次结果。更换搜索顺序时清空相关缓存 |
+| 跨线程借用 | [domains.hpp](safe_update/domains.hpp) · [steal.inl](safe_update/steal.inl) | 借入的子树引用所有者的回放状态，所有借用者返回后才能推进 |
+| 写图和收尾 | [writeback.hpp](safe_update/writeback.hpp) · [safe_updates.cpp](safe_updates.cpp) | 每行独占写入。取消后只提交连续完成的前缀，团队结束后发布元数据 |
 
-### Inherited Members from `matching`
+[ordered.hpp](safe_update/ordered.hpp) 保存按顺序执行时使用的窗口和搜索器。私有实现仍通过一个 C++ 翻译单元编译，便于编译器内联热路径。各个 `.hpp` 可以独立包含。`.inl` 在 `Probe` 声明后载入，分别实现 [DFS](safe_update/dfs.inl)、[叶子计数](safe_update/leaf.inl)、[环连接](safe_update/cycle.inl)、[按边类型搜索](safe_update/typed.inl) 和工作窃取。
 
-- **Graph References**: `query_`, `data_`
-- **Configuration**: `max_num_results_`, `print_preprocessing_results_`, `print_enumeration_results_`, `homomorphism_`
-- **Execution Info**: `visited_`, `num_initial_results_`, `num_positive_results_`, `num_negative_results_`
-- **Base Methods**: `Preprocessing()`, `InitialMatching()`, `AddEdge()`, `RemoveEdge()`, `AddVertex()`, `RemoveVertex()`
+## 验证改动
 
-### Additional Members in `InnerExecutor`
+从 `ParaCOSM/CSM` 运行 `make check`。修改调度或校准时，先看 [C++ 边界测试](../../tests/safe_update_invariants.cpp)。[Python 用例](../../scripts/) 通过实际 CLI 检查前缀计数、图写入和多线程行为。
 
-- **Configuration**: `orders_`, `num_threads_`, `auto_tuning_`
-- **Data Structures**: `eidx_`, `DCS_`, `d1`, `d2`, `n1`, `np1`, `n2`, `nc2`
-- **Threading**: `thread_pool_`, `local_vec_m_`, `local_vec_visited_local_`
-- **Job Management**: `job_queue_`, `vertex_vector_`
+- 设置 `PCSM_SAFE_TRACE` 为独立输出路径，逐行记录原始插入位置、累计正匹配数和负匹配数。不同进程需要不同路径。
+- 设置 `PCSM_SAFE_VERIFY=1` 验证并行提交后的邻接、标签和边数。性能计时前请取消这两个环境变量，程序按变量是否存在判断。
+- `search` 与实际写入区间可能重叠。`write` 表示暴露出来的写入时间，`span_ms` 表示写入起止之间的跨度。不要把它们重复计入总时间。
 
-## Constructor Parameters
-
-```cpp
-InnerExecutor(
-    Graph& query_graph,           // Query graph to match
-    Graph& data_graph,            // Data graph to search in
-    uint max_num_results = 10000000, // Maximum results to find
-    bool print_prep = false,      // Print preprocessing info
-    bool print_enum = false,      // Print enumeration info
-    bool homomorphism = false,    // Use homomorphic matching
-    std::vector<std::vector<uint>> orders = {}, // Vertex processing orders
-    size_t num_threads = 8,       // Number of threads
-    size_t auto_tuning = 0        // Auto-tuning flag
-);
-```
-
-## Public Methods
-
-### Overridden Base Class Methods
-- `void Preprocessing() override`: Initialize data structures and build indices
-- `void InitialMatching() override`: Set up initial matching state
-- `void AddEdge(uint v1, uint v2, uint label) override`: Add edge with additional logic
-- `void RemoveEdge(uint v1, uint v2) override`: Remove edge with additional logic
-- `void AddVertex(uint id, uint label) override`: Add vertex with additional logic
-- `void RemoveVertex(uint id) override`: Remove vertex with additional logic
-- `void GetMemoryCost(size_t& num_edges, size_t& num_vertices) override`: Get memory usage with InnerExecutor costs
-- `bool Classify(uint v1, uint v2, uint label) override`: Implement classification logic
-
-### New Methods
-- `size_t Execute()`: Execute the main matching algorithm
-- `size_t ExecuteParaCOSMKernel2(...)`: Execute the ParaCOSM Kernel2 algorithm
-- `size_t UpdateAndFind(uint v1, uint v2, uint label)`: Update graph and find matches
-- `void AddEdgeAsync(uint v1, uint v2, uint label)`: Add edge asynchronously
-- `size_t GetNumThreads() const`: Get current thread count
-- `void SetNumThreads(size_t num_threads)`: Set thread count
-
-### Private Helper Methods
-- `void InitializeDataStructures()`: Initialize all data structures
-- `void BuildEdgeIndex()`: Build edge index mapping
-- `void BuildDCS()`: Build Dynamic Candidate Set structures
-- `size_t ProcessVertexLayer(...)`: Process vertex layer for parallel execution
-
-## Usage Example
-
-```cpp
-#include "core/inner_executor.h"
-#include "graph_storage/graph.h"
-
-int main() {
-    // Create your graphs
-    Graph query_graph, data_graph;
-    
-    // Create executor (inherits from matching)
-    InnerExecutor executor(query_graph, data_graph, 10000000, false, false, false, {}, 8, 0);
-    
-    // Call inherited base class methods
-    executor.Preprocessing();
-    executor.InitialMatching();
-    
-    // Execute main algorithm
-    size_t results = executor.Execute();
-    
-    // Use ParaCOSM Kernel2 directly
-    uint depth = 0;
-    std::vector<uint> m, extendable;
-    size_t kernel_results = executor.ExecuteParaCOSMKernel2(depth, m, extendable);
-    
-    // Use inherited graph modification methods
-    executor.AddEdge(1, 2, 1);
-    
-    // Get execution statistics (inherited from matching)
-    size_t initial_results, positive_results, negative_results;
-    executor.GetNumInitialResults(initial_results);
-    executor.GetNumPositiveResults(positive_results);
-    executor.GetNumNegativeResults(negative_results);
-    
-    return 0;
-}
-```
-
-## Benefits of Inheritance-based Design
-
-1. **Architectural Consistency**: Follows the existing codebase structure
-2. **Code Reuse**: Inherits all base functionality from `matching`
-3. **Polymorphism**: Can be used anywhere a `matching` object is expected
-4. **Extensibility**: Easy to add new matching algorithms by inheriting from `matching`
-5. **Maintainability**: Changes to base class automatically propagate to derived classes
-
-## Dependencies
-
-- **Base Class**: `matching` from `matching_executor/matching.h`
-- **Graph**: `Graph` class from `graph_storage/graph.h`
-- **Threading**: `ThreadPool` from `graph/Threadpool.cpp`
-- **Concurrency**: `tbb::concurrent_queue` from Intel TBB
-- **Data Structures**: `ska::flat_hash_map` from `graph_storage/storage_hash_map.hpp`
-- **Standard C++**: vector, queue, unordered_map, algorithm, omp.h
-
-## Implementation Notes
-
-- **Data Structure Initialization**: All data structures are initialized in the constructor
-- **Thread Safety**: Uses thread-local storage for parallel operations
-- **Memory Management**: Automatic cleanup through RAII and smart pointers
-- **Error Handling**: Comprehensive exception handling throughout all methods
-- **Placeholder Methods**: Some methods (like `Execute()`) contain placeholder implementations that you can customize
-
-## Future Enhancements
-
-- Implement full ParaCOSM Kernel2 algorithm
-- Add more sophisticated candidate filtering
-- Optimize data structure access patterns
-- Add performance profiling capabilities
-- Implement adaptive thread management
+[实验索引](../../../../docs/README.md) 汇集跨图实验和早期 Amazon 专项报告。[早期批处理说明](INTER_EXECUTOR_README.md) 记录原始接口的演进。
