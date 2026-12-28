@@ -1,0 +1,9 @@
+--- fuse.cpp
++++ unit4b4.cpp
+@@ -2899 +2899,2 @@
+-        const size_t grain = threads >= 24 ? 8 : 16;
++        const bool wide = threads >= 24 && indexed && !projection.width && rows.vertices <= (1u << 21);
++        const size_t grain = wide ? 4 : threads >= 24 ? 8 : 16;
+@@ -2918 +2919 @@
+-        const size_t parts = std::clamp<size_t>(threads / 4, 1, 8);
++        const size_t parts = wide ? 4 : std::clamp<size_t>(threads / 4, 1, 8);

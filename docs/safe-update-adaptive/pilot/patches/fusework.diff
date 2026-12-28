@@ -1,0 +1,17 @@
+--- fuse.cpp
++++ fusework.cpp
+@@ -954 +954 @@
+-    if (leaves.size() < 2)
++    if (leaves.empty())
+@@ -1518 +1518 @@
+-    static constexpr unsigned samples = 128;
++    static constexpr unsigned samples = 256;
+@@ -2527 +2527 @@
+-                const uint64_t score = std::sqrt(std::min<uint64_t>(nanos[side], 1000000));
++                const uint64_t score = std::sqrt(1 + visits[side]) * 100;
+@@ -2531 +2531 @@
+-                trial.choice.store(trial.sum[1].load() * 110 < trial.sum[0].load() * 100, std::memory_order_relaxed);
++                trial.choice.store(trial.sum[1].load() * 115 < trial.sum[0].load() * 100, std::memory_order_relaxed);
+@@ -2834 +2834 @@
+-        if (indexed && !rows.masks && query.NumVertices() >= 6 && query.NumVertices() <= 12) {
++        if (indexed && !rows.masks && query.NumVertices() >= 8 && query.NumVertices() <= 12) {

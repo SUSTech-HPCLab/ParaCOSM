@@ -1,0 +1,5 @@
+--- retry.cpp
++++ forced.cpp
+@@ -2637 +2637 @@
+-                        allowance = started + 65536;
++                        allowance = started + 256;

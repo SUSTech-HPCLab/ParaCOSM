@@ -1,0 +1,35 @@
+#!/bin/bash
+# Separate the runtime choice from the support mask and other changes.
+set -euo pipefail
+ulimit -c 0
+export TMPDIR=$PWD/exp TMP=$PWD/exp TEMP=$PWD/exp
+run() {
+    local select=$1 name=$2;shift 2
+    echo "$(date -u)" "$name"
+    SELECT=$select python3 control.py "$name" "$@" >"exp/$name.log"
+    python3 adapt_export.py "$name" >"$name.csv"
+    python3 - "$name" <<'PY'
+from adapt_stats import load_all,summary
+import sys
+groups=load_all(sys.argv[1]+'.csv')
+for r in summary(groups,base='switchf'):
+    if r['size']=='all':print(*(r[k] for k in ['ds','binary','t','files','both','base_only','new_only']))
+PY
+}
+case "$1" in
+az)
+    run active rtaz switchf,priorf,otherf,nofilterf AZ 0:10 16,32 10 0 2
+    ;;
+ls)
+    run active rtls switchf,priorf,otherf LS 0:10 32 6 0 1
+    ;;
+prior)
+    run previous rtoldaz switchf,goldf,priorf,otherf AZ 0:100 16,32 15 0 3
+    run previous rtoldls switchf,goldf,priorf,otherf LS 0:100 16,32 30 0 3
+    ;;
+adverse)
+    run adverse rtadverse switchf,goldf AZ,LJ,LS,OK 0:100 16,32 6 0 3
+    ;;
+*) exit 2 ;;
+esac
+date -u

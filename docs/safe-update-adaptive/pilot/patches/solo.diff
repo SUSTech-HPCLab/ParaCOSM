@@ -1,0 +1,15 @@
+--- joint.cpp
++++ solo.cpp
+@@ -2623,12 +2622,0 @@
+-            if (support) {
+-                const auto started = work;
+-                trial.paired(total, cap, [&](bool other, bool warmup) {
+-                    if (warmup) {
+-                        work = started;
+-                        validSlots = 0;
+-                    }
+-                    extend(other ? alternative[index] : plans[index], 2);
+-                    return true;
+-                });
+-                continue;
+-            }

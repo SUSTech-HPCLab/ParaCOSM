@@ -1,0 +1,5 @@
+96 checks OK, selections typed / unlabelled 50 21
+2 staged typed row checks OK
+32 labelled cases matched exhaustive per-prefix counts at 16/32 threads and caps 1/UINT_MAX
+24 single-vertex-label cases matched exhaustive prefix counts
+6 sparse streams with holes, reverse duplicates and 3 partitions matched the triangle oracle

@@ -1,0 +1,5 @@
+--- blend2.cpp
++++ blend4.cpp
+@@ -3169 +3169 @@
+-        const size_t parts = wide ? 2 : std::clamp<size_t>(threads / 4, 1, 8);
++        const size_t parts = wide ? 4 : std::clamp<size_t>(threads / 4, 1, 8);

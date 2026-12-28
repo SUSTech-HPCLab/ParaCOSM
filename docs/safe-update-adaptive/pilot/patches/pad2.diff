@@ -1,0 +1,12 @@
+--- blend2.cpp
++++ pad2.cpp
+@@ -462 +462 @@
+-    uint label;
++    uint label, role;
+@@ -468 +468 @@
+-    uint32_t need = 0, role = 0;
++    uint32_t need = 0;
+@@ -562,2 +562 @@
+-            Step step{query.GetVertexLabel(u), {}, {}};
+-            step.role = 1u << u;
++            Step step{query.GetVertexLabel(u), 1u << u, {}, {}};

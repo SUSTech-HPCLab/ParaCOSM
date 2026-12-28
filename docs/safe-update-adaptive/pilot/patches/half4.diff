@@ -1,0 +1,14 @@
+--- joint.cpp
++++ half4.cpp
+@@ -3123 +3123,2 @@
+-        const size_t grain = threads >= 24 ? 8 : 16;
++        const bool wide = threads >= 24 && indexed && !projection.width && rows.vertices <= (1u << 21);
++        const size_t grain = wide ? 4 : threads >= 24 ? 8 : 16;
+@@ -3142 +3143 @@
+-        const size_t parts = std::clamp<size_t>(threads / 4, 1, 8);
++        const size_t parts = wide ? 4 : std::clamp<size_t>(threads / 4, 1, 8);
+@@ -3416 +3417,3 @@
+-            bool reverse = false;
++            // Adjacent workers on a node take opposite ends of a band.
++            // Both claim directions share the same ticket and never overlap.
++            bool reverse = wide && (tid & 1);

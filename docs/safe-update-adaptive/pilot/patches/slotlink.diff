@@ -1,0 +1,43 @@
+--- ceiling.cpp
++++ slotlink.cpp
+@@ -741 +741 @@
+-    struct Run { uint next, count; };
++    struct Run { uint next, count, same; };
+@@ -743 +743,4 @@
+-    void indexRuns(uint p) {
++    void indexRuns(uint p, const EdgeRuns &types) {
++        uint count[17]{};
++        uint newer[17]{};
++        const auto end = p;
+@@ -745 +748,2 @@
+-            uint first = p, count = 0;
++            const uint first = p;
++            const uint slot = types.code(0, 0, links[p].edge);
+@@ -746,0 +751,4 @@
++                if (count[slot]++)
++                    runs[newer[slot]].same = p;
++                newer[slot] = p;
++                runs[p].same = none;
+@@ -748 +755,0 @@
+-                ++count;
+@@ -751 +758 @@
+-                runs[j] = {p, count--};
++                runs[j].next = p;
+@@ -752,0 +760,2 @@
++        for (uint j = end; j != none; j = links[j].next)
++            runs[j].count = count[types.code(0, 0, links[j].edge)]--;
+@@ -2504 +2513 @@
+-                n += runs[p].count;
++                return n + runs[p].count;
+@@ -2527 +2536 @@
+-                    p = links[p].next;
++                    p = runs[p].same;
+@@ -2598 +2607 @@
+-                p = links[p].next;
++                p = runs[p].same;
+@@ -2714 +2723 @@
+-                p = links[p].next;
++                p = runs[p].same;
+@@ -3086 +3095 @@
+-                    delta.indexRuns(delta.scratch[v]);
++                    delta.indexRuns(delta.scratch[v], types);

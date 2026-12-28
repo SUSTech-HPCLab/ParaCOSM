@@ -1,0 +1,5 @@
+--- hybrid.cpp
++++ shortcut.cpp
+@@ -2759 +2759 @@
+-                if (!adjacent(path[i], v, r.slot[i]))
++                if (!across(v, path[i], r.slot[i]))

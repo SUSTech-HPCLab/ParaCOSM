@@ -1,0 +1,7 @@
+--- remap.cpp
++++ stripe.cpp
+@@ -133,2 +133,2 @@
+-        largePages(codes.get(), g.NumVertices());
+-#pragma omp parallel for schedule(static) num_threads(threads)
++
++#pragma omp parallel for schedule(static, 16384) num_threads(threads)

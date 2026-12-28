@@ -1,0 +1,20 @@
+--- shift.cpp
++++ flat.cpp
+@@ -231 +231 @@
+-    const std::span<const uint> labels;
++    const uint *const labels;
+@@ -246 +246 @@
+-        : data(g), labels(projection ? projection->codes.get() : g.vlabels_.data(), g.NumVertices()),
++        : data(g), labels(projection ? projection->codes.get() : g.vlabels_.data()),
+@@ -831 +831 @@
+-    void build(const std::vector<InsertUnit> &stream, std::span<const uint> labels, size_t threads,
++    void build(const std::vector<InsertUnit> &stream, const uint *labels, size_t threads,
+@@ -858 +858 @@
+-                              scratch.get() + std::min(labels.size(), (k + 1) * Rows::span), none);
++                              scratch.get() + std::min(rows.vertices, (k + 1) * Rows::span), none);
+@@ -914 +914 @@
+-            std::fill_n(scratch.get(), labels.size(), none);
++            std::fill_n(scratch.get(), rows.vertices, none);
+@@ -1553 +1553 @@
+-        : runs(r.runs), labels(r.labels.data()), stride(r.stride), offsets(r.offsets.get()), targets(r.targets.get()),
++        : runs(r.runs), labels(r.labels), stride(r.stride), offsets(r.offsets.get()), targets(r.targets.get()),

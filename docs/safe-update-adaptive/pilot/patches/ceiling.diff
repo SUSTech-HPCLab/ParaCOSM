@@ -1,0 +1,47 @@
+--- latebudget.cpp
++++ ceiling.cpp
+@@ -2604,0 +2605,3 @@
++        factorDfs(bound, pending, cap);
++    }
++    void factorDfs(uint32_t bound, uint32_t pending, size_t ceiling) {
+@@ -2618 +2621 @@
+-                typedDfs(bound, part);
++                factorDfs(bound, part, ceiling);
+@@ -2623 +2626 @@
+-                typedDfs(bound, pending ^ part);
++                factorDfs(bound, pending ^ part, before + 1 + (ceiling - before - 1) / factor);
+@@ -2625 +2628 @@
+-                total = added > (cap - before) / factor ? cap : before + added * factor;
++                total = added > (ceiling - before) / factor ? ceiling : before + added * factor;
+@@ -2649,2 +2652,2 @@
+-                    for (uint m = siblings; m && factor < cap; m &= m - 1) {
+-                        factor = factor > cap / available ? cap : factor * available;
++                    for (uint m = siblings; m && factor < ceiling; m &= m - 1) {
++                        factor = factor > ceiling / available ? ceiling : factor * available;
+@@ -2654 +2657 @@
+-                        total += std::min(cap - total, factor);
++                        total += std::min(ceiling - total, factor);
+@@ -2658 +2661 @@
+-                    typedDfs(bound, pending ^ siblings);
++                    factorDfs(bound, pending ^ siblings, before + 1 + (ceiling - before - 1) / factor);
+@@ -2660 +2663 @@
+-                    total = added > (cap - before) / factor ? cap : before + added * factor;
++                    total = added > (ceiling - before) / factor ? ceiling : before + added * factor;
+@@ -2678 +2681 @@
+-            for (uint mask = bound & ~(1u << pivot); mask; mask &= mask - 1)
++            for (uint mask = bound & types.conflict[role] & ~(1u << pivot); mask; mask &= mask - 1)
+@@ -2680 +2683 @@
+-            total += std::min<size_t>(cap - total, best);
++            total += std::min<size_t>(ceiling - total, best);
+@@ -2686 +2689 @@
+-            for (uint mask = bound; mask; mask &= mask - 1)
++            for (uint mask = bound & types.conflict[role]; mask; mask &= mask - 1)
+@@ -2698 +2701 @@
+-                typedDfs(bound | (1u << role), remaining);
++                factorDfs(bound | (1u << role), remaining, ceiling);
+@@ -2703 +2706 @@
+-            if (total >= cap)
++            if (total >= ceiling)
+@@ -2709 +2712 @@
+-                if (total >= cap)
++                if (total >= ceiling)

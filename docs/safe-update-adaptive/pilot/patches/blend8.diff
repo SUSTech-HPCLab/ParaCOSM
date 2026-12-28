@@ -1,0 +1,5 @@
+--- blend2.cpp
++++ blend8.cpp
+@@ -3149 +3149 @@
+-        const size_t grain = wide ? 4 : threads >= 24 ? 8 : 16;
++        const size_t grain = wide ? 8 : threads >= 24 ? 8 : 16;
