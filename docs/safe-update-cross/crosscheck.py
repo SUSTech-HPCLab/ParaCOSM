@@ -80,6 +80,14 @@ def run():
         verify('tune_extra',[k for k in eligible if k[0]=='AZ' and 10<=k[2]<30],reps=3,binaries=('candidatef','cautiousf'))
     if Path('adverse.csv').exists():
         verify('adverse',{key(r) for r in read('regressions.csv')},reps=3)
+    if Path('lssteps.csv').exists():
+        verify('lssteps',{key(r) for r in read('regressions.csv') if r['ds']=='LS'},
+               binaries=('typedf','sparsef','skewf','mixf','candidatef'))
+    if Path('lslong.csv').exists():
+        verify('lslong',{key(r) for r in read('regressions.csv') if r['ds']=='LS'},cap=60)
+    for d,name,bins in [('LS','lsflags',('candidatef','residualf','symmf')),('AZ','azflags',('candidatef','cautiousf','fixedf'))]:
+        if Path(name+'.csv').exists():
+            verify(name,{key(r) for r in read('regressions.csv') if r['ds']==d},binaries=bins,reps=3 if d=='AZ' else 1)
     print('unique answers checked',len(seen),'of',len(eligible))
     print('binary hashes',digests)
 

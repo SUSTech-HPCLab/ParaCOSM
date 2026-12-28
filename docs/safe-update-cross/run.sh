@@ -114,6 +114,20 @@ adverse)
     python3 adverse.py >exp/adverse.log
     python3 export.py adverse >adverse.csv
     ;;
+steps)
+    if [[ ! -f sparse.cpp ]];then ./controls/replay sources;fi
+    sha256sum -c sources.sha256
+    ./cc-fast typed sparse skew mix
+    ./linkfast typed sparse skew mix
+    python3 adverse.py lssteps >exp/lssteps.log
+    python3 export.py lssteps >lssteps.csv
+    ;;
+flags)
+    for name in lsflags azflags lslong;do
+        python3 adverse.py "$name" >"exp/$name.log"
+        python3 export.py "$name" >"$name.csv"
+    done
+    ;;
 analyze)
     python3 crosscheck.py | tee crosscheck.txt
     python3 summarize.py

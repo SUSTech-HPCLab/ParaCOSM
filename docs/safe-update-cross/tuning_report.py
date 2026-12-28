@@ -36,3 +36,5 @@ if __name__=='__main__':
     save('tune_summary.csv',compare('tune.csv'))
     if Path('tune_extra.csv').exists():
         save('tune_extra_summary.csv',compare('tune_extra.csv'))
+    if Path('azflags.csv').exists():
+        save('azflags_summary.csv',compare('azflags.csv'))

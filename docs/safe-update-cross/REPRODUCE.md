@@ -51,3 +51,12 @@ bash docs/safe-update-cross/run.sh analyze
 在留出集上筛查失去完成记录或耗时同时增加 20% 以上且超过 10 毫秒的文件。regressions.py 同时检查两档线程的版本差和新版自身的线程扩展。重新测量原始清单时先执行 analyze，再运行 adverse 和 analyze。adverse.py 读取当前 regressions.csv，若用自己的计时重算，所选文件可能不同。用仓库中已发布的 regressions.csv 可固定本轮选集。
 
 Amazon 补充计划选择实验使用 planner 和 extra 阶段，先完成 setup。planner 在开发集上执行，extra 在全部排名 10–29 的 Amazon 文件上补测。两者与首轮比较相互独立。探索性复测的结果仅用于评估稳健性。
+
+[回退复核](FOLLOWUP.md)的完整次序如下。先完成主表的 setup、pilot 和 held。secondary 和 planner 会编译额外的实现，各执行一次即可。flags 依次生成 lsflags.csv、azflags.csv 和 lslong.csv。steps 使用 controls 中的源文件补丁重建中间实现，输出 lssteps.csv。若已有这些文件，重算时应该一并保留与之匹配的 regressions.csv。
+
+```bash
+for stage in secondary later planner extra analyze adverse flags steps analyze
+do
+    bash "$script" "$stage" || break
+done
+```

@@ -3,5 +3,12 @@ repeats 4668 ok 3625 timeout 1043 equal where available
 long 160 ok 132 timeout 28 equal where available
 scale 60 ok 53 timeout 7 equal where available
 confirm 160 ok 152 timeout 8 equal where available
-unique answers checked 1738 of 1951
-binary hashes {'candidatef': 'efa4b6ff2c7c19a264834a6c17d456c94bed52832fe6f9e7b11a13f420bee744', 'reff': 'b7b8a5d0f041229de0c15353c203c0bc966b01bf11479322b376f1397121e458', 'bufferf': 'ddbd44c4627a65dc53b2b8b2fae92d4976cac653119a9cd60b224d028316846f'}
+later 910 ok 540 timeout 370 equal where available
+tune_extra 1200 ok 1200 timeout 0 equal where available
+adverse 240 ok 228 timeout 12 equal where available
+lssteps 40 ok 28 timeout 12 equal where available
+lslong 16 ok 16 timeout 0 equal where available
+lsflags 24 ok 14 timeout 10 equal where available
+azflags 288 ok 288 timeout 0 equal where available
+unique answers checked 1742 of 1951
+binary hashes {'candidatef': 'efa4b6ff2c7c19a264834a6c17d456c94bed52832fe6f9e7b11a13f420bee744', 'reff': 'b7b8a5d0f041229de0c15353c203c0bc966b01bf11479322b376f1397121e458', 'bufferf': 'ddbd44c4627a65dc53b2b8b2fae92d4976cac653119a9cd60b224d028316846f', 'deferf': '69cb3f0587f016507979a0682d455cf9904b28b2d620f2ed6f45dfedeb834ff6', 'cautiousf': '68739549a4cd2a3c34c08c9646edcd5a4f400ad6d90f3a391d117e693860b39b', 'mixf': 'c991dd5dafb89b26ffea6cbfae0cd25e310cb562a0051d16aeacbeeb2dc30b9b', 'skewf': '5a4e091379cbf09da159aa09e8b210c42d9841dfe51f982eef078c93d35d3b16', 'sparsef': 'ae96561a4ebc584cf78cdfa3bcf244aa1a5599c001b78fc9d392979134283e7a', 'typedf': 'aa8619427fad16b7b08d6c62475d3680d3e3c8b12d9b098de0bf7cc7d58a4f6e', 'residualf': 'a43b84f109aaa0e0c46be273e99b43e9c062d68ab3c26caad1643047c1ccacc6', 'symmf': '3250e9b6a46e796edb4ed87f24826d2e7e38a68d64bb375126f3a0f113ff0ac5', 'fixedf': '1b3f07a890f26a94f66460e35b2065b4cda9385ee91d0e565ee0b20b1b6c3bf4'}
