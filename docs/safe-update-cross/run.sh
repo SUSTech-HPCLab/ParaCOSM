@@ -13,9 +13,9 @@ if [[ $stage == setup ]];then
     cd "$work"
     mkdir exp
     ln -s "$data" data
-    cp "$here"/{dashboard.html.in,*.cpp,*.py,*.sha256,cc,cc-fast,build-tools,linkfast,pack-all,heldout,suite,sanitize,verify-pair,cli-check,cli-more,check-early,oracle-check,check-window,legacy-fix,followup} .
+    cp "$here"/{dashboard.html.in,*.cpp,*.py,*.sha256,cc,cc-fast,build-tools,linkfast,pack-all,heldout,suite,sanitize,verify-pair,cli-check,cli-more,check-early,oracle-check,check-window,legacy-fix,followup,workbalance} .
     cp -r "$here"/{controls,followup-src,layout,planner} .
-    chmod +x cc cc-fast build-tools linkfast pack-all heldout suite sanitize verify-pair cli-check cli-more check-early oracle-check check-window legacy-fix followup controls/replay followup-src/run layout/run layout/sanitize-buffer planner/run
+    chmod +x cc cc-fast build-tools linkfast pack-all heldout suite sanitize verify-pair cli-check cli-more check-early oracle-check check-window legacy-fix followup workbalance controls/replay followup-src/run layout/run layout/sanitize-buffer planner/run
 else
     cd "$work"
 fi
@@ -105,6 +105,11 @@ planner)
     ./planner/run pilot
     ;;
 extra) ./planner/run extra ;;
+balance)
+    ./workbalance
+    python3 balance_report.py
+    python3 worker_figure.py
+    ;;
 adverse)
     python3 adverse.py >exp/adverse.log
     python3 export.py adverse >adverse.csv
@@ -115,6 +120,7 @@ analyze)
     python3 dashboard.py
     python3 uncertainty.py
     python3 extensions.py
+    if [[ -f synced.csv ]];then python3 balance_report.py;python3 worker_figure.py;fi
     python3 tables.py
     python3 regressions.py
     if [[ -f tune.csv ]];then python3 tuning_report.py;fi
