@@ -1,0 +1,12 @@
+#!/bin/bash
+set -eu
+cd build
+flags=$(sed -n 's/^CXX_.* = //p' CMakeFiles/csm.dir/flags.make)
+build_one() {
+    local name=$1
+    g++-12 $flags -c ../"$name.cpp" -o "$name.o" >../"$name.build" 2>&1 || { tail -30 ../"$name.build";exit 1; }
+    sed "s|CMakeFiles/csm.dir/core/inter_executor/safe_updates.cpp.o|$name.o|;s|CMakeFiles/csm.dir/matching_executor/main.cpp.o|runner.o|;s|bin/csm|../$name|" CMakeFiles/csm.dir/link.txt | bash
+}
+pids=()
+for b in "$@";do build_one "$b" & pids+=($!);done
+for pid in "${pids[@]}";do wait "$pid";done

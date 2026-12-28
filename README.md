@@ -35,45 +35,38 @@ In this paper, we present `ParaCOSM` (Parallel COntinuous Subgraph Matching), an
 
 ## Quick Start
 
-### Compiling
+Build the C++20 command-line matcher with CMake 3.16+, OpenMP and oneTBB.
+Taskflow headers are included. These commands start at the repository root.
 
-
-The framework requires a C++20 compiler, OpenMP, oneTBB, and the CUDA Toolkit.
-The compiler is selected through the standard CMake options; Intel oneAPI is
-not required. For a V100 machine (compute capability 7.0), build with:
-
-```shell
-cd ParaCOSM/CSM/
-cmake -S . -B build-v100 \
-  -DCMAKE_BUILD_TYPE=Release \
-  -DCMAKE_CUDA_ARCHITECTURES=70 \
-  -DCMAKE_CXX_COMPILER=/usr/bin/g++-10 \
-  -DCMAKE_CUDA_HOST_COMPILER=/usr/bin/g++-10
-cmake --build build-v100 -j
+```sh
+cd ParaCOSM/CSM
+cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DPCSM_ENABLE_CUDA=OFF
+cmake --build build --target csm -j 8
+./build/bin/csm --help
 ```
 
-CUDA 11.5 should use GCC/G++ 10 as its host toolchain. With a newer CUDA
-toolkit, the explicit compiler options can normally be omitted. Use CUDA
-architecture `80` for A100, or omit the architecture option to build the
-default V100+A100 (`70;80`) fat binary.
+See the [build and test guide](ParaCOSM/CSM/README.md) for a runnable example.
+For insertion streams with fixed vertices, use `-a parallel_graphflow -m safe_parallel`.
+The [Safe Update guide](ParaCOSM/CSM/core/inter_executor/README.md) describes
+the ordered OpenMP and Taskflow modes, the parallel engine and their input limits.
 
+### CUDA builds
 
-### Execution
+The default configuration includes GPU modes and needs a CUDA Toolkit.
+Use CMake 3.18 or later and a host compiler supported by your toolkit.
+For example, from the repository root on a V100 system with CUDA 11.5:
 
-After a successful compilation, the binary file is created under the `build/` directory. One can execute CSM using the following command.
-
-```shell
-build-v100/bin/csm -q <query-graph-path> -d <data-graph-path> -u <update-stream-path> -a <algorithm>
+```sh
+cd ParaCOSM/CSM
+cmake -S . -B build-v100 -DCMAKE_BUILD_TYPE=Release -DCMAKE_CUDA_ARCHITECTURES=70 \
+  -DCMAKE_CXX_COMPILER=/usr/bin/g++-10 -DCMAKE_CUDA_HOST_COMPILER=/usr/bin/g++-10
+cmake --build build-v100 --target csm -j 8
+./build-v100/bin/csm --help
 ```
 
-where `<algorithm>` is chosen from `parallel_graphflow`, `parallel_turboflux`, and `parallel_symbi` etc.
-
-
-```shell
-build-v100/bin/csm -q <query-graph-path> -d <data-graph-path> -u <update-stream-path> -a <algorithm> --max-results 1 --time-limit 3600
-```
-
-
+Use architecture `80` for A100 or omit the architecture option for the default
+`70;80` binary. See the [GPU BFS design](ParaCOSM/CSM/core/gpu/GPU_BFS_KERNEL_DESIGN.md)
+and [query collections](ParaCOSM/CSM/docs/generated_query_sets/README.md).
 
 ### Input File Format
 Both the input query graph and data graph are vertex- and edge-labeled. Each vertex is represented by a distinct unsigned integer (from 0 to 4294967295). There is at most one edge between two arbitrary vertices. 
@@ -119,23 +112,19 @@ e 2 3 2
 ```
 
 
-## Develop Guide
+## Repository guide
 
-We welcome and value any contributions and collaborations. 
-To add your new algorithm, you only need to modify two major funcions in the according files:
+| Area | Start here |
+| --- | --- |
+| CLI and algorithms | [Argument handling and dispatch](ParaCOSM/CSM/matching_executor/main.cpp) · [Matcher implementations](ParaCOSM/CSM/matching_executor/) |
+| Execution | [Inter-update execution](ParaCOSM/CSM/core/inter_executor/) · [Inner-update kernels](ParaCOSM/CSM/core/inner_executor/) |
+| Storage and inputs | [Graph representation](ParaCOSM/CSM/graph_storage/) · [Data formats](data/README.md) |
+| Development | [CMake targets](ParaCOSM/CSM/CMakeLists.txt) · [Regression tests](ParaCOSM/CSM/tests/) |
+| Research | [Safe Update experiment index](docs/README.md) · [Tutorials](tutorial/README.md) |
 
-1. ParaCOSM/matching_executor/XX
-
-Here you can add your own single thread CSM algorithms, or select a base algorithm like `Graphflow` for further development.
-
-2. ParaCOSM/core/FindMatchesKernel
-
-Here you can use several parallel kernels for boosting the algorithms, or implement your own kernel using the modules.
-
-
-
-
-
+To add a matcher, implement the [matching interface](ParaCOSM/CSM/matching_executor/matching.h),
+register the CLI option and add its sources to the corresponding CMake target.
+The Makefile delegates to CMake.
 
 ## Dataset
 

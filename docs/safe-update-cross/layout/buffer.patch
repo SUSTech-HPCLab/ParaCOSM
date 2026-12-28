@@ -1,0 +1,78 @@
+--- candidate.cpp
++++ buffer.cpp
+@@ -108 +108 @@
+-    std::vector<uint> codes;
++    std::unique_ptr<uint[]> codes;
+@@ -131 +131,4 @@
+-        codes.resize(g.NumVertices());
++        // All codes are overwritten. First-touch their uninitialized
++        // storage in the same parallel pass that remaps the labels.
++        codes.reset(new uint[g.NumVertices()]);
++        largePages(codes.get(), g.NumVertices());
+@@ -133 +136 @@
+-        for (size_t v = 0; v < codes.size(); ++v)
++        for (size_t v = 0; v < g.NumVertices(); ++v)
+@@ -152,0 +156 @@
++    std::array<uint64_t, 256> allowed{};
+@@ -171,0 +176 @@
++                allowed[x] |= uint64_t{1} << (edges[i] & 63);
+@@ -203 +208 @@
+-    const std::vector<uint> &labels;
++    const std::span<const uint> labels;
+@@ -217 +222 @@
+-        : data(g), labels(projection ? projection->codes : g.vlabels_),
++        : data(g), labels(projection ? projection->codes.get() : g.vlabels_.data(), g.NumVertices()),
+@@ -289,3 +294,28 @@
+-        auto bucket = [&](size_t j) { return runs->code(labels[v], labels[ids[j]], edges[j]); };
+-        for (size_t j = 0; j < ids.size(); ++j)
+-            ++freq[bucket(j)];
++        const auto x = labels[v];
++        // Holes in the vertex numbering have no incident edges.
++        const uint64_t filter = x < runs->vl ? runs->allowed[x] : 0;
++        const bool stage = skipOther && runs->vl > 1;
++        auto bucket = [&](size_t j) {
++            if (stage && !(filter & (uint64_t{1} << (edges[j] & 63))))
++                return 0u;
++            return runs->code(x, labels[ids[j]], edges[j]);
++        };
++        // Most rows keep very few typed neighbours. Stage only those
++        // hits, retaining order. Overflow takes the ordinary second pass.
++        struct Hit { uint to, edge, group; };
++        std::array<Hit, 32> hits;
++        size_t kept = 0;
++        if (stage) {
++            for (size_t j = 0; j < ids.size(); ++j) {
++                const uint b = bucket(j);
++                if (!b)
++                    continue;
++                ++freq[b];
++                if (kept < hits.size())
++                    hits[kept] = {ids[j], edges[j], b};
++                ++kept;
++            }
++        } else {
++            for (size_t j = 0; j < ids.size(); ++j)
++                ++freq[bucket(j)];
++        }
+@@ -301,0 +332,8 @@
++        if (stage && kept <= hits.size()) {
++            for (size_t j = 0; j < kept; ++j) {
++                const auto p = pos[hits[j].group]++;
++                targets[p] = hits[j].to;
++                edge_labels[p] = hits[j].edge;
++            }
++            return;
++        }
+@@ -315,2 +353,7 @@
+-            if (v + 16 < std::min(vertices, (k + 1) * span))
+-                __builtin_prefetch(adj[v + 16].data());
++            if (v + 16 < std::min(vertices, (k + 1) * span)) {
++                if (runs && skipOther) {
++                    if (usedSource(v + 16))
++                        __builtin_prefetch(data.GetNeighborLabels(v + 16).data());
++                } else
++                    __builtin_prefetch(adj[v + 16].data());
++            }
+@@ -764 +807 @@
+-    void build(const std::vector<InsertUnit> &stream, const std::vector<uint> &labels, size_t threads,
++    void build(const std::vector<InsertUnit> &stream, std::span<const uint> labels, size_t threads,

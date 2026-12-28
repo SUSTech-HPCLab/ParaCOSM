@@ -1,0 +1,61 @@
+--- retry.cpp
++++ blend2.cpp
+@@ -152,0 +153 @@
++    // A collision can only cause an extra exact type lookup.
+@@ -163,0 +165 @@
++        compiled.reserve(orders.size());
+@@ -165,0 +168 @@
++            steps.reserve(order.size() - 2);
+@@ -203 +206,2 @@
+-                    if (ids.size() > 1) internal |= 1u << v;
++                    if (ids.size() > 1)
++                        internal |= 1u << v;
+@@ -1649 +1653 @@
+-    uint byLabel[16]{}, need[32]{}, adjacent[32]{};
++    uint byLabel[16]{}, need[32]{};
+@@ -1660 +1663,0 @@
+-                adjacent[i] |= 1u << j;
+@@ -1667 +1670,7 @@
+-        auto have = roles[v], choices = byLabel[rows.labels[v]];
++        // Sparse IDs can leave holes in the vertex label array.
++        const auto label = rows.labels[v];
++        if (label >= 16) {
++            roles[v] = 0;
++            return;
++        }
++        auto have = roles[v], choices = byLabel[label];
+@@ -1687,0 +1697,3 @@
++    // Soft local work limit for the alternative during calibration.
++    // An aborted tally is discarded before crediting this anchor.
++    size_t allowance = SIZE_MAX;
+@@ -2055 +2066,0 @@
+-    size_t allowance = SIZE_MAX;
+@@ -2832,0 +2844,2 @@
++                // Delay non-factorable leaves until the connected core
++                // is bound. They cannot expose another internal vertex.
+@@ -3131 +3144,2 @@
+-        // Leave more independently claimable prefixes on wide teams.
++        // For compact head tables, trade some extra replay for fewer
++        // seeds and finer claims from both ends of the partition.
+@@ -3133 +3147,3 @@
+-        const size_t grain = threads >= 24 ? 8 : 16;
++        const bool compact = indexed && !projection.width && rows.vertices <= (1u << 21);
++        const bool wide = threads >= 24 && compact;
++        const size_t grain = wide ? 4 : threads >= 24 ? 8 : 16;
+@@ -3137,2 +3153,3 @@
+-        if (indexed && !rows.masks && !projection.width && rows.vertices <= (1u << 21) &&
+-            query.NumVertices() >= 8 && selected.size() >= 8192)
++        // Amortize a four-byte domain per vertex on long enough streams.
++        // Keep the extra array within 8 MiB and reuse existing row passes.
++        if (compact && !rows.masks && query.NumVertices() >= 8 && selected.size() >= 8192)
+@@ -3152 +3169 @@
+-        const size_t parts = std::clamp<size_t>(threads / 4, 1, 8);
++        const size_t parts = wide ? 2 : std::clamp<size_t>(threads / 4, 1, 8);
+@@ -3423,4 +3440,3 @@
+-            // Home workers advance from the shared entry snapshot. Switch
+-            // to the exit snapshot on a late steal, keeping each worker
+-            // monotone within a lane and both sets of claims disjoint.
+-            bool reverse = false;
++            // Adjacent workers on a node take opposite ends of a band.
++            // Both directions share one ticket and stay monotone per lane.
++            bool reverse = wide && (tid & 1);

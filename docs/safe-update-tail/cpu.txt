@@ -1,0 +1,26 @@
+Architecture:                            x86_64
+Model name:                              Intel(R) Xeon(R) Platinum 8160 CPU @ 2.10GHz
+Thread(s) per core:                      2
+Core(s) per socket:                      24
+Socket(s):                               8
+NUMA node(s):                            8
+NUMA node0 CPU(s):                       0-47
+NUMA node1 CPU(s):                       48-95
+NUMA node2 CPU(s):                       96-143
+NUMA node3 CPU(s):                       144-191
+NUMA node4 CPU(s):                       192-239
+NUMA node5 CPU(s):                       240-287
+NUMA node6 CPU(s):                       288-335
+NUMA node7 CPU(s):                       336-383
+node distances:
+node   0   1   2   3   4   5   6   7
+  0:  10  21  21  31  21  31  31  31
+  1:  21  10  31  21  31  21  31  31
+  2:  21  31  10  21  31  31  21  31
+  3:  31  21  21  10  31  31  31  21
+  4:  21  31  31  31  10  21  31  21
+  5:  31  21  31  31  21  10  21  31
+  6:  31  31  21  31  31  21  10  21
+  7:  31  31  31  21  21  31  21  10
+g++-12 (Ubuntu 12.4.0-2ubuntu1~24.04.2) 12.4.0
+schedutil

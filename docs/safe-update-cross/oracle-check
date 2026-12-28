@@ -1,0 +1,17 @@
+#!/bin/bash
+set -euo pipefail
+sed '/^int main(/,$d' runfast.cpp >resident.h
+./build-tools oracle
+run() {
+    local d=$1 n=$2 k=$3 l=$4 cpu=$5
+    local q=$(awk -F, -v d="$d" -v n="$n" -v k="$k" '$1==d&&$2==n&&$3==k{print $11}' catalog.csv)
+    local dest=exp/oracle-$d-$n-$k-$l
+    taskset -c "$cpu" timeout 420 ./oracle "exp/$d.bin" "$q" "$l" "$dest.trace" > "$dest.txt"
+    cmp "$dest.trace" "exp/v-candidatef-$d-$n-$k-$l.candidatef.trace"
+    cat "$dest.txt"
+    sha256sum "$dest.trace"
+}
+run OK 7 0 0 320
+run LJ 6 0 0 224
+run LJ 9 0 4096 224
+run LS 7 2 0 128

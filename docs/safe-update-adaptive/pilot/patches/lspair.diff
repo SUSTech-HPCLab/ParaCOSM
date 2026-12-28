@@ -1,0 +1,51 @@
+--- ordonly.cpp
++++ lspair.cpp
+@@ -2730 +2730,6 @@
+-                uint budget = 131072;
++                auto &trial = trials[i];
++                const auto choice = trial.choice.load(std::memory_order_relaxed);
++                if (!choice) {
++                    typedDfs(bound, types.all ^ bound);
++                    continue;
++                }
+@@ -2732,2 +2737,10 @@
+-                if (!ordered(types.compiled[i].data(), budget)) {
+-                    total = saved;
++                uint budget = 131072;
++                if (choice > 0) {
++                    if (!ordered(types.compiled[i].data(), budget)) {
++                        total = saved;
++                        typedDfs(bound, types.all ^ bound);
++                    }
++                    continue;
++                }
++                const auto k = trial.issued.fetch_add(1, std::memory_order_relaxed);
++                if (k >= Trial::samples) {
+@@ -2734,0 +2748 @@
++                    continue;
+@@ -2735,0 +2750,25 @@
++                size_t answers[2]{};
++                for (unsigned side : {k & 1u, (k & 1u) ^ 1u}) {
++                    total = saved;
++                    const auto begin = Clock::now();
++                    bool ok = true;
++                    if (side)
++                        ok = ordered(types.compiled[i].data(), budget);
++                    else
++                        typedDfs(bound, types.all ^ bound);
++                    const auto ns = std::chrono::duration_cast<std::chrono::nanoseconds>(Clock::now() - begin).count();
++                    if (!ok) {
++                        trial.choice.store(0, std::memory_order_relaxed);
++                        total = saved;
++                        typedDfs(bound, types.all ^ bound);
++                        break;
++                    }
++                    answers[side] = total;
++                    trial.sum[side].fetch_add(std::sqrt(std::max<int64_t>(ns, 0)), std::memory_order_relaxed);
++                }
++                if (trial.choice.load(std::memory_order_relaxed) == 0)
++                    continue;
++                if (answers[0] != answers[1])
++                    std::abort();
++                if (trial.done.fetch_add(1, std::memory_order_acq_rel) + 1 == Trial::samples)
++                    trial.choice.store(trial.sum[1].load() * 105 < trial.sum[0].load() * 100, std::memory_order_relaxed);

@@ -1,0 +1,30 @@
+#!/bin/bash
+set -euo pipefail
+ulimit -c 0
+export TMPDIR=$PWD/exp TMP=$PWD/exp TEMP=$PWD/exp
+unset PCSM_SAFE_VERIFY PCSM_SAFE_TRACE OMP_THREAD_LIMIT OMP_PLACES GOMP_CPU_AFFINITY OMP_WAIT_POLICY GOMP_SPINCOUNT
+case "$1" in
+build)
+    python3 rebalance.py
+    ./cc-fast interleave relax wider
+    ./link-eval interleave relax wider
+    sha256sum interleavef relaxf widerf >recalibrate.sha256
+    ;;
+flags)
+    SELECT=adverse python3 control.py rtrecheck switchf,interleavef,relaxf,widerf AZ 0:100 32 20 0 1 >exp/rtrecheck.log
+    python3 adapt_export.py rtrecheck > rtrecheck.csv
+    python3 -c "import adapt_stats;adapt_stats.load_all('rtrecheck.csv')"
+    ;;
+broad)
+    python3 screen.py rtrebalance switchf,interleavef,relaxf,widerf AZ 0:100 32 6 0 1 >exp/rtrebalance.log
+    python3 adapt_export.py rtrebalance >rtrebalance.csv
+    python3 -c "import adapt_stats;adapt_stats.load_all('rtrebalance.csv')"
+    ;;
+narrow)
+    python3 screen.py rtnarrow switchf,interleavef,relaxf,widerf AZ 0:100 16 6 0 1 >exp/rtnarrow.log
+    python3 adapt_export.py rtnarrow >rtnarrow.csv
+    python3 -c "import adapt_stats;adapt_stats.load_all('rtnarrow.csv')"
+    ;;
+*) exit 2 ;;
+esac
+date -u

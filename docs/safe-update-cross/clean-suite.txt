@@ -1,0 +1,17 @@
+projection-0 OK
+projection-1 OK
+check_factors OK
+check_leaf_index OK
+check_leaf_runs OK
+check_locality OK
+check_multicycle OK
+check_parallel_write OK
+check_partitions OK
+check_recursive OK
+check_replay OK
+check_safe_init OK
+check_safe_parallel OK
+check_safe_updates OK
+check_split OK
+check_suffix OK
+recursive-numa OK

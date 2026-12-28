@@ -1,0 +1,29 @@
+--- candidate.cpp
++++ two.cpp
+@@ -1372 +1372 @@
+-    void prepare(std::vector<Plan> &plans, const Rows &rows) {
++    void prepare(std::vector<Plan> &plans, std::vector<Plan> &other, const Rows &rows) {
+@@ -1378 +1378,2 @@
+-        for (const auto &plan : plans) {
++        for (const auto *all : {&plans, &other})
++        for (const auto &plan : *all) {
+@@ -1382 +1383 @@
+-                    x.same.size() != x.boundNeighbors + 1u ||
++                    x.same.size() < x.boundNeighbors + 1u ||
+@@ -1401 +1402,2 @@
+-        for (auto &plan : plans)
++        for (auto *all : {&plans, &other})
++        for (auto &plan : *all)
+@@ -1648,0 +1651,9 @@
++            if (unknown.size() == 2 && unknown[0] < d && unknown[1] < d && (info >> 16) != 65535) {
++                const uint a = path[unknown[0]], b = path[unknown[1]];
++                if (!(info & ((1u << (a & 15)) | (1u << (b & 15))))) {
++                    size_t n = info >> 16;
++                    for (uint p = head[u]; p != none; p = links[p].next)
++                        n += links[p].label == step.label && links[p].to != a && links[p].to != b;
++                    return n - step.boundNeighbors;
++                }
++            }
+@@ -2843 +2854 @@
+-            index.prepare(plans, rows);
++            index.prepare(plans, alternatives, rows);

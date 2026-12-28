@@ -1,0 +1,146 @@
+--- base.cpp
++++ proj.cpp
+@@ -103,0 +104,36 @@
++// Keep the original graph and query labels for Classify and writeback.
++// When the alphabet is wide, map distinct query labels injectively into
++// the existing small-label engine. One additional code covers all other
++// data labels. It can never satisfy a query vertex.
++struct Projection {
++    Graph pattern;
++    std::vector<uint> codes;
++    uint width = 0;
++    Projection(const Graph &g, const Graph &q, bool labelled, size_t threads) {
++        if (labelled || g.NumELabels() > 1 || q.NumELabels() > 1 ||
++            g.NumVLabels() <= 16 || g.NumVLabels() > 65536)
++            return;
++        std::vector<uint> map(g.NumVLabels(), NOT_EXIST);
++        uint n = 0;
++        for (auto l : q.vlabels_) {
++            if (l >= map.size())
++                return;
++            if (map[l] == NOT_EXIST)
++                map[l] = n++;
++        }
++        if (n >= 16)
++            return;
++        width = n + 1;
++        pattern = q;
++        for (auto &l : pattern.vlabels_)
++            l = map[l];
++        for (auto &l : map)
++            if (l == NOT_EXIST)
++                l = n;
++        codes.resize(g.NumVertices());
++#pragma omp parallel for schedule(static) num_threads(threads)
++        for (size_t v = 0; v < codes.size(); ++v)
++            codes[v] = g.vlabels_[v] == NOT_EXIST ? n : map[g.vlabels_[v]];
++    }
++};
++
+@@ -105,0 +142 @@
++    const std::vector<uint> &labels;
+@@ -112,0 +150 @@
++    const bool skipOther;
+@@ -115,3 +153,6 @@
+-    explicit Rows(const Graph &g, const Graph &query, bool mutable_rows, size_t threads, bool labelled_updates)
+-        : data(g), stride(g.NumVLabels() <= 16 ? g.NumVLabels() + 1 : 2), vertices(g.NumVertices()),
+-          by_label(g.NumVLabels() <= 16), offsets(new uint[stride * vertices]) {
++    explicit Rows(const Graph &g, const Graph &query, bool mutable_rows, size_t threads, bool labelled_updates,
++                  const Projection *projection = nullptr)
++        : data(g), labels(projection ? projection->codes : g.vlabels_),
++          stride(projection ? projection->width + 1 : g.NumVLabels() <= 16 ? g.NumVLabels() + 1 : 2),
++          vertices(g.NumVertices()), by_label(projection || g.NumVLabels() <= 16), offsets(new uint[stride * vertices]),
++          skipOther(projection && !std::getenv("PCSM_SAFE_VERIFY")) {
+@@ -142 +183,2 @@
+-                    n += g.GetDegree(v);
++                    if (!skipOther || labels[v] != stride - 2)
++                        n += g.GetDegree(v);
+@@ -183,0 +226,2 @@
++            if (skipOther && labels[v] == stride - 2)
++                continue;
+@@ -210 +254 @@
+-            ++freq[data.vlabels_[w]];
++            ++freq[labels[w]];
+@@ -225 +269 @@
+-                targets[pos[data.vlabels_[w]]++] = w;
++                targets[pos[labels[w]]++] = w;
+@@ -231 +275 @@
+-            const auto j = pos[data.vlabels_[w]]++;
++            const auto j = pos[this->labels[w]]++;
+@@ -1124,2 +1168,2 @@
+-            const uint parent = rows.data.vlabels_[v];
+-            if (parent >= hot.size())
++            const uint parent = rows.labels[v];
++            if (parent >= hot.size() || (rows.skipOther && parent == rows.stride - 2))
+@@ -1161 +1205 @@
+-    const Graph &data;
++    const uint *const labels;
+@@ -1168 +1212 @@
+-        : data(r.data), stride(r.stride), offsets(r.offsets.get()), targets(r.targets.get()),
++        : labels(r.labels.data()), stride(r.stride), offsets(r.offsets.get()), targets(r.targets.get()),
+@@ -1733 +1777 @@
+-                (rows.grouped() || rows.data.vlabels_[v] == step.label)))
++                (rows.grouped() || rows.labels[v] == step.label)))
+@@ -2095 +2139 @@
+-        auto key = rows.data.vlabels_[edge.id1] * 16 + rows.data.vlabels_[edge.id2];
++        auto key = rows.labels[edge.id1] * 16 + rows.labels[edge.id2];
+@@ -2121,2 +2165,2 @@
+-                if (rows.data.vlabels_[path[0]] != plan[0].label ||
+-                    rows.data.vlabels_[path[1]] != plan[1].label)
++                if (rows.labels[path[0]] != plan[0].label ||
++                    rows.labels[path[1]] != plan[1].label)
+@@ -2170 +2214,3 @@
+-        Rows rows(data_graph_, gf->query_, false, threads, labelled);
++        Projection projection(data_graph_, gf->query_, labelled, threads);
++        const auto &query = projection.width ? projection.pattern : gf->query_;
++        Rows rows(data_graph_, query, false, threads, labelled, projection.width ? &projection : nullptr);
+@@ -2174 +2219,0 @@
+-        const auto &query = gf->query_;
+@@ -2181,2 +2226,2 @@
+-                closeComponents(gf->query_, order);
+-        auto plans = makePlans(gf->query_, orders);
++                closeComponents(query, order);
++        auto plans = makePlans(query, orders);
+@@ -2190 +2235 @@
+-                orderLeaves(plans[i], gf->query_, orders[i]);
++                orderLeaves(plans[i], query, orders[i]);
+@@ -2194,2 +2239,2 @@
+-                const auto label = data_graph_.vlabels_[v];
+-                if (label < 16 && representative[label] == NOT_EXIST) {
++                const auto label = rows.labels[v];
++                if (label < 16 && vertex_labels[v] != NOT_EXIST && representative[label] == NOT_EXIST) {
+@@ -2205 +2250 @@
+-        const auto routes = cyclePaths(gf->query_, rows, gf->order_vs_);
++        const auto routes = cyclePaths(query, rows, gf->order_vs_);
+@@ -2210 +2255 @@
+-                tails.push_back(findTail(gf->query_, order, rows.stride - 1));
++                tails.push_back(findTail(query, order, rows.stride - 1));
+@@ -2238,0 +2284,14 @@
++        // Parallel_Graphflow::Classify rejects exactly the labelled
++        // triples present in either orientation of a query edge. Bound
++        // storage independently of potentially sparse input labels.
++        const size_t vl = data_graph_.NumVLabels(), el = query.NumELabels();
++        std::vector<uint8_t> relevant;
++        if (!memoize && vl && vl <= 256 && el && el <= 65536 / (vl * vl)) {
++            relevant.resize(vl * vl * el);
++            for (const auto &plan : plans) {
++                const auto a = plan[0].label, b = plan[1].label;
++                const size_t c = plan[1].back.front().edge;
++                if (a < vl && b < vl && c < el)
++                    relevant[(c * vl + a) * vl + b] = relevant[(c * vl + b) * vl + a] = 1;
++            }
++        }
+@@ -2253 +2312,2 @@
+-                    __builtin_prefetch(data_graph_.neighbors_[stream[i + 24].id1].data());
++                    if (memoize && !projection.width)
++                        __builtin_prefetch(data_graph_.neighbors_[stream[i + 24].id1].data());
+@@ -2257,2 +2317,4 @@
+-                    memoize ? safe_pair[data_graph_.vlabels_[e.id1]][data_graph_.vlabels_[e.id2]]
+-                            : gf->Classify(e.id1, e.id2, e.label);
++                    memoize ? safe_pair[rows.labels[e.id1]][rows.labels[e.id2]]
++                    : !relevant.empty() ? e.label >= el ||
++                          !relevant[(e.label * vl + vertex_labels[e.id1]) * vl + vertex_labels[e.id2]]
++                    : gf->Classify(e.id1, e.id2, e.label);
+@@ -2279 +2341 @@
+-        delta.build(stream, data_graph_.vlabels_, threads, selected, rows, data_graph_.neighbors_, index);
++        delta.build(stream, rows.labels, threads, selected, rows, data_graph_.neighbors_, index);

@@ -1,0 +1,9 @@
+#!/bin/bash
+set -eu
+bin=$1; q=$2; t=$3; mode=$4; node=$5; alg=${6:-parallel_graphflow}
+cpus=$(seq -s, $((node*48)) 2 $((node*48+30)))
+if [[ $t == 32 ]]; then cpus="$cpus,$(seq -s, $((node*48+48)) 2 $((node*48+78)))"; fi
+unset OMP_WAIT_POLICY GOMP_SPINCOUNT
+export OMP_NUM_THREADS=$t OMP_DYNAMIC=FALSE
+export OMP_PROC_BIND=true GOMP_CPU_AFFINITY="${cpus//,/ }"
+exec taskset -c "$cpus" timeout 240 ./"$bin" -q "$q" -a "$alg" -d az/data_graph/data.graph -u az/data_graph/insertion.graph -t "$t" -m "$mode" --auto-tuning 0 --report-initial 0 --print-prep 0

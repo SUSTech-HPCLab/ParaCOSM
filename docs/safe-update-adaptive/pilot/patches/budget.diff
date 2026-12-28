@@ -1,0 +1,23 @@
+--- lspair.cpp
++++ budget.cpp
+@@ -1535 +1535 @@
+-    static constexpr unsigned samples = 128;
++    static constexpr unsigned samples = 64;
+@@ -2571 +2571 @@
+-                if (!across(path[i], v, r.slot[i]))
++                if (!adjacent(path[i], v, r.slot[i]))
+@@ -2737 +2737 @@
+-                uint budget = 131072;
++                uint budget = 8192;
+@@ -2739,0 +2740 @@
++                        trial.choice.store(0, std::memory_order_relaxed);
+@@ -2760 +2761 @@
+-                    if (!ok) {
++                    if (!ok || (!side && total == cap)) {
+@@ -2762,2 +2763,4 @@
+-                        total = saved;
+-                        typedDfs(bound, types.all ^ bound);
++                        if (side) {
++                            total = saved;
++                            typedDfs(bound, types.all ^ bound);
++                        }

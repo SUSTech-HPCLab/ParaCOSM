@@ -1,0 +1,21 @@
+#!/bin/bash
+set -euo pipefail
+ulimit -c 0
+B=$1
+F=$2
+check_one() {
+ local ds=$1 root=$2 size=$3 rank=$4 cpu=$5
+ local query=$(awk -F, -v d="$ds" -v s="$size" -v k="$rank" '$1==d && $2==s && $3==k {print $11}' catalog.csv)
+ local stem=exp/cli-$B-$ds-$size-$rank
+ local cpus=$(seq -s, "$cpu" 2 $((cpu+14)))
+ export GOMP_CPU_AFFINITY="${cpus//,/ }" OMP_NUM_THREADS=8 OMP_PROC_BIND=true OMP_DYNAMIC=FALSE
+ PCSM_SAFE_TRACE="$stem.cli.trace" taskset -c "$cpus" timeout 360 "./$B" -q "$query" -a parallel_graphflow -d data/"$root"/data_graph/data.graph -u data/"$root"/data_graph/insertion.graph -t 8 -m safe_parallel --auto-tuning 0 --report-initial 0 --print-prep 0 > "$stem.cli"
+ PCSM_SAFE_TRACE="$stem.cache.trace" taskset -c "$cpus" "./$F" exp/"$ds".bin "$query" 8 0 180 safe_parallel > "$stem.cache"
+ cmp "$stem.cli.trace" "$stem.cache.trace"
+ echo "matched $stem" "$(wc -l < "$stem.cli.trace")"
+}
+pids=()
+for spec in 'AZ amazon/AZ 8 0 32' 'LJ livejournal/LJ 6 0 128' 'LS lsbench/lsbench_x1 7 2 224';do
+ check_one $spec & pids+=($!)
+done
+for p in "${pids[@]}";do wait "$p";done

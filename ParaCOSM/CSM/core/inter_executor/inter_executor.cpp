@@ -326,8 +326,9 @@ void InterExecutor::BatchUpdates_OpenMP(
                 unsafe_updates++;
             }
         } else {
-            sliding_window_base += window_size;
-            num_e_updates += window_size;
+            const auto consumed = std::min<size_t>(window_size, update_size - sliding_window_base);
+            sliding_window_base += consumed;
+            num_e_updates += consumed;
         }
 
         // if ((update_size - sliding_window_base) % (update_size / 10) < (window_size - 1)) {
@@ -483,21 +484,6 @@ void InterExecutor::SingleThreadUpdate(
     }
 }
 
-/**
- * BatchUpdates_Taskflow
- *
- * Taskflow-based parallel batch processing. Similar to BatchUpdates2 but uses Taskflow
- * for better parallel task scheduling. Pulls a batch from the queue, classifies updates
- * in parallel using Taskflow tasks, and applies unsafe updates sequentially.
- *
- * Parameters:
- * - num_v_updates: cumulative counter of vertex updates
- * - num_e_updates: cumulative counter of edge updates
- * - unsafe_updates: increments when results change after applying updates
- * - count: external total update counter (not modified here)
- * - positive_num_results_last / negative_num_results_last: previous result counters to detect changes
- * - reach_time_limit: stop early if set to true
- */
 void InterExecutor::BatchUpdates_Taskflow(
     size_t& num_v_updates,
     size_t& num_e_updates,
@@ -507,130 +493,16 @@ void InterExecutor::BatchUpdates_Taskflow(
     size_t& negative_num_results_last,
     std::atomic_bool& reach_time_limit
 ) {
-    const size_t batch_size = 400;
-    const size_t num_threads = 16;
-
-    // Create Taskflow executor
-    tf::Executor executor(num_threads);
-    tf::Taskflow taskflow;
-
-    std::vector<InsertUnit> batch_updates;
-    batch_updates.reserve(batch_size);
-    std::vector<bool> is_safes(batch_size, false);
-    std::vector<size_t> num_e_update_vec(batch_size, 0ul);
-    
-    std::atomic<bool> safe(true);
-    std::atomic<size_t> idx_update(batch_size + 5);
-    std::atomic<size_t> local_v_updates(0);
-
-    while (!data_graph_.updates_.empty() && !reach_time_limit) {
-        batch_updates.clear();
-        safe.store(true);
-        is_safes.assign(batch_size, false);
-        num_e_update_vec.assign(batch_size, 0ul);
-        idx_update.store(batch_size + 5);
-        local_v_updates.store(0);
-
-        // Pop batch from queue (single-threaded)
-        for (size_t i = 0; i < batch_size && !data_graph_.updates_.empty(); ++i) {
-            batch_updates.push_back(data_graph_.updates_.front());
-            data_graph_.updates_.pop();
-        }
-
-        if (batch_updates.empty()) {
-            break;
-        }
-
-        // Create Taskflow tasks for parallel classification
-        taskflow.clear();
-        
-        // Parallel classification tasks
-        for (size_t cnt = 0; cnt < batch_updates.size(); cnt++) {
-            taskflow.emplace([this, &batch_updates, &is_safes, &num_e_update_vec, 
-                             &safe, &idx_update, &local_v_updates, cnt]() {
-                if (!safe.load()) {
-                    return;
-                }
-
-                const auto& insert = batch_updates[cnt];
-                if (insert.type == 'e' && insert.is_add) {
-                    is_safes[cnt] = matching_instance_->Classify(insert.id1, insert.id2, insert.label);
-                    num_e_update_vec[cnt]++;
-                    
-                    if (!is_safes[cnt]) {
-                        safe.store(false);
-                        size_t current_idx = idx_update.load();
-                        while (current_idx > cnt && 
-                               !idx_update.compare_exchange_weak(current_idx, cnt)) {
-                            current_idx = idx_update.load();
-                        }
-                    }
-                } else if (insert.type == 'v' && insert.is_add) {
-                    // Vertex additions can be handled immediately
-                    matching_instance_->AddVertex(insert.id1, insert.label);
-                    local_v_updates++;
-                } else if (insert.type == 'v' && !insert.is_add) {
-                    // Vertex removals are unsafe
-                    safe.store(false);
-                    size_t current_idx = idx_update.load();
-                    while (current_idx > cnt && 
-                           !idx_update.compare_exchange_weak(current_idx, cnt)) {
-                        current_idx = idx_update.load();
-                    }
-                } else if (insert.type == 'e' && !insert.is_add) {
-                    is_safes[cnt] = matching_instance_->Classify(insert.id1, insert.id2, insert.label);
-                    num_e_update_vec[cnt]++;
-                    
-                    if (!is_safes[cnt]) {
-                        safe.store(false);
-                        size_t current_idx = idx_update.load();
-                        while (current_idx > cnt && 
-                               !idx_update.compare_exchange_weak(current_idx, cnt)) {
-                            current_idx = idx_update.load();
-                        }
-                    }
-                }
-            });
-        }
-
-        // Execute all classification tasks in parallel
-        executor.run(taskflow).wait();
-
-        // Accumulate vertex updates
-        num_v_updates += local_v_updates.load();
-
-        // Apply unsafe updates sequentially
-        if (!safe.load()) {
-            size_t unsafe_idx = idx_update.load();
-            for (size_t i = unsafe_idx; i < batch_updates.size(); i++) {
-                const auto& insert = batch_updates[i];
-                if (insert.type == 'e' && insert.is_add) {
-                    matching_instance_->AddEdge(insert.id1, insert.id2, insert.label);
-                } else if (insert.type == 'e' && !insert.is_add) {
-                    matching_instance_->RemoveEdge(insert.id1, insert.id2);
-                } else if (insert.type == 'v' && !insert.is_add) {
-                    matching_instance_->RemoveVertex(insert.id1);
-                }
-
-                // Check if results changed
-                size_t positive_num_results_cur = 0ul, negative_num_results_cur = 0ul;
-                matching_instance_->GetNumPositiveResults(positive_num_results_cur);
-                matching_instance_->GetNumNegativeResults(negative_num_results_cur);
-                
-                if (positive_num_results_cur != positive_num_results_last ||
-                    negative_num_results_cur != negative_num_results_last) {
-                    positive_num_results_last = positive_num_results_cur;
-                    negative_num_results_last = negative_num_results_cur;
-                    unsafe_updates++;
-                }
-            }
-        }
-
-        // Accumulate edge update counts
-        for (size_t i = 0; i < num_e_update_vec.size(); i++) {
-            num_e_updates += num_e_update_vec[i];
-        }
+    auto* gf = dynamic_cast<Parallel_Graphflow*>(matching_instance_);
+    if (gf && gf->TaskflowInsertions(unsafe_updates, reach_time_limit)) {
+        num_e_updates += data_graph_.updates_vec_.size();
+        matching_instance_->GetNumPositiveResults(positive_num_results_last);
+        matching_instance_->GetNumNegativeResults(negative_num_results_last);
+        return;
     }
+    // Deletes, vertex changes and other engines must observe stream order.
+    SingleThreadUpdate(num_v_updates, num_e_updates, unsafe_updates, count,
+                       positive_num_results_last, negative_num_results_last, reach_time_limit);
 }
 
 /**
@@ -751,7 +623,9 @@ void InterExecutor::ProcessBatchUpdates(
     const size_t update_size = data_graph_.updates_vec_.size();
     
     std::vector<bool> update_safes(window_size + 1, false);
-    
+    std::ofstream trace;
+    if (const auto* path = std::getenv("PCSM_SAFE_TRACE")) trace.open(path);
+
     while (sliding_window_base < update_size) {
         bool is_safes = true;
         size_t min_safe = window_size + 10;
@@ -792,7 +666,10 @@ void InterExecutor::ProcessBatchUpdates(
             size_t positive_num_results_cur = 0, negative_num_results_cur = 0;
             matching_instance_->GetNumPositiveResults(positive_num_results_cur);
             matching_instance_->GetNumNegativeResults(negative_num_results_cur);
-            
+            if (trace.is_open())
+                trace << sliding_window_base - 1 << ' ' << positive_num_results_cur << ' '
+                      << negative_num_results_cur << '\n';
+
             if (positive_num_results_cur != positive_num_results_last || 
                 negative_num_results_cur != negative_num_results_last) {
                 positive_num_results_last = positive_num_results_cur;
@@ -801,8 +678,9 @@ void InterExecutor::ProcessBatchUpdates(
             }
         } else {
             // All updates in this window are safe
-            sliding_window_base += window_size;
-            num_e_updates += window_size;
+            const auto consumed = std::min<size_t>(window_size, update_size - sliding_window_base);
+            sliding_window_base += consumed;
+            num_e_updates += consumed;
         }
     }
 }
@@ -1625,6 +1503,7 @@ void InterExecutor::BatchUpdates_Versioned(
               << "positive: " << total_positive_v << std::endl;
 }
 
+#ifndef PCSM_CPU_ONLY
 // =====================================================================
 // GPU BFS Versioned: inner-update semantics with GPU batch parallelism
 // =====================================================================
@@ -2531,3 +2410,4 @@ void InterExecutor::BatchUpdates_GPU_BFS_Single(
     std::cout << "  total time:    " << total_ms << " ms" << std::endl;
     std::cout << "  pos matches:   " << positive_num_results_last << std::endl;
 }
+#endif

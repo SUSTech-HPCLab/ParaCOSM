@@ -1,0 +1,34 @@
+--- gate.cpp
++++ stage.cpp
+@@ -301,2 +301,20 @@
+-        for (size_t j = 0; j < ids.size(); ++j)
+-            ++freq[bucket(j)];
++        // Most rows keep very few typed neighbours. Stage only those
++        // hits, retaining order. Overflow takes the ordinary second pass.
++        struct Hit { uint to, edge, group; };
++        std::array<Hit, 32> hits;
++        size_t kept = 0;
++        const bool stage = skipOther && runs->vl > 1;
++        if (stage) {
++            for (size_t j = 0; j < ids.size(); ++j) {
++                const uint b = bucket(j);
++                if (!b)
++                    continue;
++                ++freq[b];
++                if (kept < hits.size())
++                    hits[kept] = {ids[j], edges[j], b};
++                ++kept;
++            }
++        } else {
++            for (size_t j = 0; j < ids.size(); ++j)
++                ++freq[bucket(j)];
++        }
+@@ -312,0 +331,8 @@
++        if (stage && kept <= hits.size()) {
++            for (size_t j = 0; j < kept; ++j) {
++                const auto p = pos[hits[j].group]++;
++                targets[p] = hits[j].to;
++                edge_labels[p] = hits[j].edge;
++            }
++            return;
++        }

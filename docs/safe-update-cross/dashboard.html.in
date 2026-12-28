@@ -1,0 +1,129 @@
+<!doctype html>
+<html lang="zh-CN"><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>ParaCOSM · Safe Update 对照实验</title>
+<style>
+*{box-sizing:border-box}body{font:15px/1.55 system-ui,-apple-system,"PingFang SC",sans-serif;color:#163642;background:#f4f6f5;margin:0;font-variant-numeric:tabular-nums}
+main{max-width:1320px;margin:0 auto;padding:26px 3% 70px}header{display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap}h1{font-size:clamp(23px,4vw,35px);line-height:1.2;margin:12px 0}h2{font-size:18px;margin:0 0 10px}p{margin:6px 0 12px;color:#49636a}small{color:#597277}code{font-size:13px;color:#507279}
+section,.metric{background:white;border:1px solid #dfe6e4;border-radius:12px;padding:18px;margin-top:16px}
+.filter{display:flex;gap:12px;flex-wrap:wrap;align-items:end}label{font-size:13px;color:#455f66;flex:auto}select,input,button{display:block;background:#f9faf9;border:1px solid #ccd9d6;color:#154053;border-radius:6px;font:inherit;padding:8px;width:100%;margin-top:4px}
+button{background:#154053;color:white;width:auto;cursor:pointer;font-size:13px;padding:8px 14px}button:disabled{opacity:.4;cursor:default}
+#totals{display:grid;grid-template-columns:repeat(4,1fr);gap:12px}.metric b{font-size:27px;display:block;margin:4px 0}.metric span{font-size:13px;color:#50696e}
+.scroll{overflow:auto}table{border-collapse:collapse;width:100%;white-space:nowrap;text-align:right;font-size:14px}td,th{padding:8px 11px;border-bottom:1px solid #e8edeb}th{background:#f1f5f4;color:#405f69;font-weight:600}td:first-child,th:first-child{text-align:left}tbody tr:hover{background:#f3f9f7}
+.up{color:#007361;font-weight:600}.down{color:#b34528;font-weight:600}.muted{color:#7a8f94}
+.charts{display:grid;grid-template-columns:1.25fr 1fr;gap:14px}svg{font:13px system-ui;color:#47636b;display:block;width:100%}svg circle{cursor:crosshair}svg circle:hover{stroke:#17333d;stroke-width:2}
+#pager{display:flex;align-items:center;justify-content:flex-end;gap:16px;margin-top:10px}
+@media(max-width:840px){.charts{grid-template-columns:1fr}#totals{grid-template-columns:1fr 1fr}section,.metric{padding:12px}}
+</style>
+<main>
+<header><h1>Safe Update 跨数据集实测</h1><code>ParaCOSM　__VERSION__</code></header>
+<p>完整插入流 · 每次匹配限时 6 秒 · 16 / 32 物理核 · 每个配置取首轮。数据内嵌，可离线使用。</p>
+<section class="filter" id="filters">
+<label>样本<select id="scope"><option value="test">留出集 · 简单连通图</option><option value="novel">留出集 · 新同构类各一张</option><option value="all">全部简单连通图</option><option value="pilot">开发集 · 简单连通图</option><option value="multi">Orkut-R · 加载器合并重边</option></select></label>
+<label>图数据<select id="ds"><option value="">全部</option><option value="AZ">Amazon</option><option value="LJ">LiveJournal</option><option value="LS">LSBench</option><option value="OK">Orkut-R</option></select></label>
+<label>查询规模<select id="size"><option value="">6–10 个顶点</option><option>6</option><option>7</option><option>8</option><option>9</option><option>10</option></select></label>
+<label>相关更新<select id="active"><option value="">全部</option><option value="yes">至少一条</option><option value="no">零条</option><option value="unknown">无完成记录</option></select></label>
+<label>线程<select id="threads"><option>32</option><option>16</option></select></label>
+<label>计时指标<select id="field"><option value="ms">增量总耗时</option><option value="init">并行初始化</option><option value="search">搜索</option><option value="write">未覆盖写入</option><option value="span_ms">完整写入区间</option></select></label>
+</section>
+<div id="totals"></div>
+<div class="charts">
+<section><h2>查询规模与配对加速比</h2><div id="bars"></div><small>柱长为基线总耗时 ÷ 新版总耗时，按对数刻度绘制。绿条表示新版更快。</small></section>
+<section><h2>单个查询的配对时间</h2><div id="scatter"></div><small>两轴均为对数毫秒。对角线下方表示新版更快。悬停查看单个查询。</small></section>
+</div>
+<section><h2>数据集对比</h2>
+<div class="scroll"><table><thead><tr><th>数据</th><th>文件</th><th>基线完成</th><th>新版完成</th><th>计时配对</th><th>基线均值 ms</th><th>新版均值 ms</th><th>总耗时比</th><th>逐图中位比</th><th>新版更快</th><th>新版 16→32</th></tr></thead><tbody id="matrix"></tbody></table></div>
+<p><small>完成数按总匹配时间统计。阶段配对要求两侧完成且所选耗时均大于零。16→32 使用新版两档线程均有有效时间的交集，分母可能不同。汇总对所有文件加权，大图容易主导合计。</small></p>
+</section>
+<section><h2>逐文件核对</h2>
+<div class="filter">
+<label>查询编号<input id="query" placeholder="例如 Q_8" autocomplete="off"></label>
+<label>完成情况<select id="outcome"><option value="">全部</option><option value="both">双方完成</option><option value="onlynew">仅新版完成</option><option value="onlyold">仅基线完成</option><option value="neither">双方超时</option></select></label>
+<label>排序<select id="sort"><option value="low">回退优先</option><option value="high">加速优先</option><option value="slow">新版耗时从高到低</option><option value="id">按数据、规模和序号</option></select></label>
+<button id="download">导出筛选结果</button></div><p></p>
+<div class="scroll"><table><thead><tr><th>图与查询</th><th>序号</th><th>顶点</th><th>边</th><th>叶子</th><th>相关更新</th><th>基线 ms</th><th>新版 ms</th><th>加速</th><th>新版 16→32</th><th>正匹配</th></tr></thead><tbody id="items"></tbody></table></div>
+<div id="pager"><span id="page"></span><button id="prev">上一页</button><button id="next">下一页</button></div>
+</section>
+<p><small>Orkut-R 是将可验证的删除反序插回的派生数据。非简单查询采用加载器的第一条边优先规则。49 个不连通输入未运行。每次更新按 UINT_MAX 截断，标星表示所有非零变化都达到上限。相关更新数由插入流与查询的标签三元组独立计算。正匹配数可来自任一完成配置，全部超时则留空。限时仅用于本次筛选，不能直接与原论文一小时成功率比较。</small></p>
+</main>
+<script>
+'use strict'
+const D=__DATA__
+const $=id=>document.getElementById(id)
+const val=id=>$(id).value
+const data=D.rows.map(v=>Object.fromEntries(D.keys.map((k,i)=>[k,v[i]])))
+const avg=(a,k)=>a.length?a.reduce((v,r)=>v+r[k],0)/a.length:null
+const med=v=>{v.sort((a,b)=>a-b);let i=Math.floor(v.length/2);return v.length?(v[i]+v[Math.floor((v.length-1)/2)])/2:null}
+const fmt=x=>x==null?'—':x.toLocaleString('en-US',{minimumFractionDigits:2,maximumFractionDigits:2})
+const ratio=x=>x==null?'—':'<span class="'+(x>=1?'up':'down')+'">'+fmt(x)+'×</span>'
+const whole=x=>x==null?'—':x.toLocaleString('en-US')
+const pair=(r,a,b)=>r[a]>0&&r[b]>0?r[a]/r[b]:null
+const ok=(r,k)=>r[k+'_ms']!=null
+const cell=x=>'<td>'+x+'</td>'
+const svg=(w,h,s)=>'<svg viewBox="0 0 '+w+' '+h+'" role="img">'+s+'</svg>'
+const caption=(x,y,s,a='start')=>'<text fill="currentColor" x="'+x+'" y="'+y+'" text-anchor="'+a+'">'+s+'</text>'
+const group=vals=>vals.filter(x=>x!=null)
+const color=x=>x>=1?'#008774':'#bf5a3a'
+let page=0,visible=[],sel=[],A,B,U,V,X,Y
+function summarize(rows){
+ const t=rows.filter(r=>pair(r,A,B)!=null),z=rows.filter(r=>pair(r,U,V)!=null)
+ const base=avg(t,A),cand=avg(t,B)
+ return {n:rows.length,both:t.length,old:rows.filter(r=>ok(r,X)).length,new:rows.filter(r=>ok(r,Y)).length,base,cand,
+   speed:cand?base/cand:null,median:med(t.map(r=>pair(r,A,B))),wins:t.filter(r=>r[B]<r[A]).length,scale:z.length?avg(z,U)/avg(z,V):null,nscale:z.length}
+}
+function draw(){
+ let series=[6,7,8,9,10].map(n=>summarize(sel.filter(r=>r.size===n)))
+ const limit=Math.max(1,...series.map(s=>Math.abs(Math.log2(s.speed||1))))
+ let s='<path d="M256 15V278" stroke="#9ab2b0"/>'+caption(256,300,'1×','middle')
+ series.forEach((v,i)=>{
+   let y=36+i*54,n=Math.log2(v.speed||1)*169/limit
+   s+=caption(6,y+6,(6+i)+'v')+caption(38,y+6,v.both+' 对')
+   if(v.speed!=null)s+='<rect x="'+(256+Math.min(0,n))+'" y="'+(y-10)+'" width="'+Math.max(.9,Math.abs(n))+'" height="22" rx="2" fill="'+color(v.speed)+'"/>'
+   s+=caption(522,y+6,v.speed==null?'—':fmt(v.speed)+'×','end')
+ })
+ $('bars').innerHTML=svg(530,310,s)
+ let p=sel.filter(r=>pair(r,A,B)!=null)
+ if(!p.length){$('scatter').innerHTML='<p>当前没有可用配对</p>';return}
+ let v=p.flatMap(r=>[Math.log10(r[A]),Math.log10(r[B])]),low=Math.floor(Math.min(...v)),high=Math.max(low+1,Math.ceil(Math.max(...v)))
+ let u=x=>248*(x-low)/(high-low)
+ s=''
+ for(let n=low;n<=high;n++){
+  let pos=u(n),x=67+pos,y=257-pos,l=n< -2?'1e'+n:Math.pow(10,n)
+  s+='<path stroke="#e2ebe8" d="M67 '+y+'h248 M'+x+' 9v248"/>'+caption(x,276,l,'middle')+caption(57,y+4,l,'end')
+ }
+ s+='<path d="M67 257L315 9" stroke="#8fa3a4" stroke-dasharray="4 3"/>'+caption(190,306,'基线 ms','middle')+caption(328,25,'新版 ms')
+ p.forEach(r=>{let k=pair(r,A,B);s+='<circle cx="'+(67+u(Math.log10(r[A])))+'" cy="'+(257-u(Math.log10(r[B])))+'" r="3.2" fill="'+color(k)+'" fill-opacity=".64"><title>'+D.names[r.ds]+' '+r.size+'v '+r.q+'  '+fmt(r[A])+' → '+fmt(r[B])+' ms  '+fmt(k)+'×</title></circle>'})
+ $('scatter').innerHTML=svg(400,316,s)
+}
+function update(){
+ let scope=val('scope'),d=val('ds'),n=val('size'),t=val('threads'),f=val('field'),active=val('active')
+ X='old'+t;Y='new'+t;A=X+'_'+f;B=Y+'_'+f;U='new16_'+f;V='new32_'+f
+ sel=data.filter(r=>(!d||d===r.ds)&&(!n||Number(n)===r.size)&&
+  (scope==='multi'?r.valid==='non_simple':r.valid==='ok'&&(scope==='all'||(scope==='pilot'?r.rank<10:r.rank>=10&&(scope!=='novel'||r.class_rank===r.rank))))&&
+  (!active||({yes:r.expected_applied>0,no:r.expected_applied===0,unknown:r.applied==null})[active]))
+ let g=summarize(sel)
+ $('totals').innerHTML=[['基线完成',g.old+' / '+g.n,'6 秒限时'],['新版完成',g.new+' / '+g.n,'6 秒限时'],['配对总耗时比',ratio(g.speed),g.both+' 个有效配对'],['新版 16→32',ratio(g.scale),g.nscale+' 个双线程配对']].map(m=>'<div class="metric"><span>'+m[0]+'</span><b>'+m[1]+'</b><small>'+m[2]+'</small></div>').join('')
+ $('matrix').innerHTML=Object.entries(D.names).map(([k,name])=>{let v=summarize(sel.filter(r=>r.ds===k));return !v.n?'':'<tr>'+[name,v.n,v.old,v.new,v.both,fmt(v.base),fmt(v.cand),ratio(v.speed),ratio(v.median),v.wins,ratio(v.scale)].map(cell).join('')+'</tr>'}).join('')
+ draw();page=0;details()
+}
+function details(){
+ const query=val('query').trim().toUpperCase().replace(/^Q_?/,'')
+ const f=val('outcome'),sort=val('sort')
+ visible=sel.filter(r=>(!query||r.q==='Q_'+query)&&(!f||f===(ok(r,X)?(ok(r,Y)?'both':'onlyold'):(ok(r,Y)?'onlynew':'neither'))))
+ const score=r=>sort==='slow'?-(r[B]??-1):sort==='id'?0:(pair(r,A,B)==null?Infinity:pair(r,A,B)*(sort==='low'?1:-1))
+ visible.sort((r,s)=>score(r)-score(s)||r.ds.localeCompare(s.ds)||r.size-s.size||r.rank-s.rank)
+ const pages=Math.max(1,Math.ceil(visible.length/25))
+ page=Math.max(0,Math.min(pages-1,page))
+ $('page').textContent=visible.length+' 个文件　'+(page+1)+' / '+pages
+ $('prev').disabled=!page;$('next').disabled=page+1>=pages
+ $('items').innerHTML=visible.slice(page*25,page*25+25).map(r=>'<tr>'+[D.names[r.ds]+' · '+r.q,r.rank,r.size,r.edges_q,r.leaves,whole(r.expected_applied),fmt(r[A])+(ok(r,X)?'':' 超时'),fmt(r[B])+(ok(r,Y)?'':' 超时'),ratio(pair(r,A,B)),ratio(pair(r,U,V)),whole(r.pos)+(r.all_changes_at_cap?' *':'')].map(cell).join('')+'</tr>').join('')
+}
+$('filters').onchange=update
+for(let k of ['query','outcome','sort'])$(k).oninput=()=>{page=0;details()}
+$('prev').onclick=()=>{page--;details()};$('next').onclick=()=>{page++;details()}
+$('download').onclick=()=>{
+ const text=[D.keys.join(','),...visible.map(r=>D.keys.map(k=>r[k]??'').join(','))].join('\n')
+ const a=document.createElement('a');a.href=URL.createObjectURL(new Blob([text],{type:'text/csv'}));a.download='safe-update.csv';a.click();setTimeout(()=>URL.revokeObjectURL(a.href),1000)
+}
+update()
+</script></html>

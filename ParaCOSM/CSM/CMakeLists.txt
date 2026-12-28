@@ -1,37 +1,24 @@
 cmake_minimum_required(VERSION 3.16)
 
-# -----------------------------
-# 1. Project declaration (CXX + CUDA)
-# -----------------------------
-project(CSM LANGUAGES CXX CUDA)
-
-# -----------------------------
-# 2. Compilation options
-# -----------------------------
+project(CSM LANGUAGES CXX)
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
-
-# CUDA settings
-set(CMAKE_CUDA_STANDARD 17)
-set(CMAKE_CUDA_STANDARD_REQUIRED ON)
-if(NOT DEFINED CMAKE_CUDA_ARCHITECTURES)
-    # Build a portable binary for the machines used by the project:
-    # Volta V100 (sm_70) and Ampere A100 (sm_80). Users can override this with
-    # -DCMAKE_CUDA_ARCHITECTURES=<arch-list>.
-    set(CMAKE_CUDA_ARCHITECTURES "70;80" CACHE STRING
-        "CUDA architectures to build for (70=V100, 80=A100)")
-endif()
-
-# -----------------------------
-# 3. Dependencies
-# -----------------------------
 find_package(TBB REQUIRED)
 find_package(OpenMP REQUIRED)
-find_package(CUDAToolkit REQUIRED)
-
 message(STATUS "C++ compiler: ${CMAKE_CXX_COMPILER_ID} ${CMAKE_CXX_COMPILER_VERSION}")
-message(STATUS "CUDA Toolkit: ${CUDAToolkit_VERSION}")
-message(STATUS "CUDA architectures: ${CMAKE_CUDA_ARCHITECTURES}")
+
+option(PCSM_ENABLE_CUDA "Build the GPU update modes" ON)
+if(PCSM_ENABLE_CUDA)
+    if(NOT DEFINED CMAKE_CUDA_ARCHITECTURES)
+        set(CMAKE_CUDA_ARCHITECTURES "70;80" CACHE STRING "CUDA targets (70=V100, 80=A100)")
+    endif()
+    enable_language(CUDA)
+    set(CMAKE_CUDA_STANDARD 17)
+    set(CMAKE_CUDA_STANDARD_REQUIRED ON)
+    find_package(CUDAToolkit REQUIRED)
+    message(STATUS "CUDA Toolkit: ${CUDAToolkit_VERSION}")
+    message(STATUS "CUDA architectures: ${CMAKE_CUDA_ARCHITECTURES}")
+endif()
 
 # -----------------------------
 # 4. Source files
@@ -65,6 +52,7 @@ set(SRC_FILES
     ${PARALLEL_SYMBI}/parrallel_symbi.cpp
     ${PARALLEL_TURBOFLUX}/parallel_turboflux.cpp
     ${PARALLEL_GRAPHFLOW}/parallel_graphflow.cpp
+    ${PARALLEL_GRAPHFLOW}/taskflow_updates.cpp
     ${PARALLEL_CALIG}/parallel_calig_class.cpp
     ${PARALLEL_NEWSP}/newsp_adapter.cpp
     # ${PARALLEL_NEWSP}/parallel_newsp.cpp
@@ -79,16 +67,21 @@ set(SRC_FILES
     core/inner_executor/inner_executor.cpp
     core/inter_executor/inter_executor.cpp
 
-    core/gpu/gpu_classifier.cu
-    core/gpu/gpu_candidate_filter.cu
-    core/gpu/gpu_search.cu
-    core/gpu/gpu_bfs_search.cu
+    core/inter_executor/safe_updates.cpp
 )
 
-# -----------------------------
-# 7. Generate executable
-# -----------------------------
 add_executable(csm ${SRC_FILES})
+if(PCSM_ENABLE_CUDA)
+    target_sources(csm PRIVATE
+        core/gpu/gpu_classifier.cu
+        core/gpu/gpu_candidate_filter.cu
+        core/gpu/gpu_search.cu
+        core/gpu/gpu_bfs_search.cu
+    )
+    target_link_libraries(csm PRIVATE CUDA::cudart)
+else()
+    target_compile_definitions(csm PRIVATE PCSM_CPU_ONLY)
+endif()
 
 target_include_directories(csm PRIVATE
     ${CMAKE_SOURCE_DIR}
@@ -98,7 +91,6 @@ target_include_directories(csm PRIVATE
 target_compile_options(csm PRIVATE
     $<$<COMPILE_LANGUAGE:CXX>:-O3>
     $<$<COMPILE_LANGUAGE:CXX>:-Wall>
-    $<$<COMPILE_LANGUAGE:CXX>:-Wno-unused-command-line-argument>
     $<$<COMPILE_LANGUAGE:CUDA>:-O3>
 )
 
@@ -109,7 +101,6 @@ target_link_libraries(csm PRIVATE
     TBB::tbb
     OpenMP::OpenMP_CXX
     pthread
-    CUDA::cudart
 )
 
 # -----------------------------
@@ -165,28 +156,11 @@ target_link_libraries(parallel_newsp PRIVATE
 )
 
 
-### -----------------------------
-### 11. Output directories (unify top-level outputs)
-### -----------------------------
-set(MAIN_OUTPUT_DIR ${CMAKE_BINARY_DIR}/bin)
-
-set_target_properties(csm PROPERTIES
-    RUNTIME_OUTPUT_DIRECTORY ${MAIN_OUTPUT_DIR}
+set_target_properties(csm parallel_calig calig parallel_newsp PROPERTIES
+    RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/bin
 )
 
-set_target_properties(parallel_calig PROPERTIES
-    RUNTIME_OUTPUT_DIRECTORY ${MAIN_OUTPUT_DIR}
-)
-
-set_target_properties(calig PROPERTIES
-    RUNTIME_OUTPUT_DIRECTORY ${MAIN_OUTPUT_DIR}
-)
-
-set_target_properties(parallel_newsp PROPERTIES
-    RUNTIME_OUTPUT_DIRECTORY ${MAIN_OUTPUT_DIR}
-)
-
-
-### -----------------------------
-### 12. (Removed: Parallel_NewSP ExternalProject — now built directly as parallel_newsp target above)
-### -----------------------------
+include(CTest)
+if(BUILD_TESTING)
+    include(tests/SafeUpdateTests.cmake)
+endif()

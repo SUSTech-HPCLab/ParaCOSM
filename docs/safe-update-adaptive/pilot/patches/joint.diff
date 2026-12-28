@@ -1,0 +1,329 @@
+--- fuse.cpp
++++ joint.cpp
+@@ -153 +153,21 @@
+-    uint32_t all = 0;
++    std::array<uint64_t, 256> allowed{};
++    uint32_t all = 0, changing = 0, internal = 0;
++    struct BoundStep {
++        uint role, parents, exclude;
++        bool last;
++    };
++    std::vector<std::vector<BoundStep>> compiled;
++    void compile(const std::vector<std::vector<uint>> &orders, uint64_t inputTypes) {
++        for (uint c = 1; c <= maxWidth; ++c)
++            if (inputTypes & (uint64_t{1} << (edge[c] & 63)))
++                changing |= 1u << c;
++        for (const auto &order : orders) {
++            auto &steps = compiled.emplace_back();
++            uint bound = (1u << order[0]) | (1u << order[1]);
++            for (size_t i = 2; i < order.size(); ++i) {
++                const auto role = order[i];
++                steps.push_back({role, roles[role].adjacent & bound, conflict[role] & bound, i + 1 == order.size()});
++                bound |= 1u << role;
++            }
++        }
++    }
+@@ -171,0 +192 @@
++                allowed[x] |= uint64_t{1} << (edges[i] & 63);
+@@ -181,0 +203 @@
++                    if (ids.size() > 1) internal |= 1u << v;
+@@ -290,3 +312,28 @@
+-        auto bucket = [&](size_t j) { return runs->code(labels[v], labels[ids[j]], edges[j]); };
+-        for (size_t j = 0; j < ids.size(); ++j)
+-            ++freq[bucket(j)];
++        const auto x = labels[v];
++        // Holes in the vertex numbering have no incident edges.
++        const uint64_t filter = x < runs->vl ? runs->allowed[x] : 0;
++        const bool stage = skipOther && runs->vl > 1;
++        auto bucket = [&](size_t j) {
++            if (stage && !(filter & (uint64_t{1} << (edges[j] & 63))))
++                return 0u;
++            return runs->code(x, labels[ids[j]], edges[j]);
++        };
++        // Most rows keep very few typed neighbours. Stage only those
++        // hits, retaining order. Overflow takes the ordinary second pass.
++        struct Hit { uint to, edge, group; };
++        std::array<Hit, 32> hits;
++        size_t kept = 0;
++        if (stage) {
++            for (size_t j = 0; j < ids.size(); ++j) {
++                const uint b = bucket(j);
++                if (!b)
++                    continue;
++                ++freq[b];
++                if (kept < hits.size())
++                    hits[kept] = {ids[j], edges[j], b};
++                ++kept;
++            }
++        } else {
++            for (size_t j = 0; j < ids.size(); ++j)
++                ++freq[bucket(j)];
++        }
+@@ -302,0 +350,8 @@
++        if (stage && kept <= hits.size()) {
++            for (size_t j = 0; j < kept; ++j) {
++                const auto p = pos[hits[j].group]++;
++                targets[p] = hits[j].to;
++                edge_labels[p] = hits[j].edge;
++            }
++            return;
++        }
+@@ -316,2 +371,7 @@
+-            if (v + 16 < std::min(vertices, (k + 1) * span))
+-                __builtin_prefetch(adj[v + 16].data());
++            if (v + 16 < std::min(vertices, (k + 1) * span)) {
++                if (runs && skipOther) {
++                    if (usedSource(v + 16))
++                        __builtin_prefetch(data.GetNeighborLabels(v + 16).data());
++                } else
++                    __builtin_prefetch(adj[v + 16].data());
++            }
+@@ -1518,0 +1579,64 @@
++
++    // For bounded trials we can compare both kernels on exactly the
++    // same prefix. A pair has one owner, and only one count is credited.
++    static constexpr unsigned pairs = 64;
++    std::atomic<bool> mismatch{false};
++    std::atomic<uint> fallback{0};
++
++    template<class Run>
++    void paired(size_t &total, size_t cap, Run run) {
++        constexpr auto relaxed = std::memory_order_relaxed;
++        const auto saved = total;
++        auto useChosen = [&](bool second) {
++            if (!run(second, false)) {
++                // A data-dependent fanout exceeded the speculative budget.
++                // All path and tally state is private. Replay heads are unchanged.
++                total = saved;
++                choice.store(0, relaxed);
++                fallback.fetch_add(1, relaxed);
++                run(false, false);
++            }
++        };
++        int pick = choice.load(relaxed);
++        if (pick >= 0)
++            return useChosen(pick != 0);
++        // Do not keep issuing tickets behind a slow training observation.
++        if (issued.load(relaxed) >= pairs)
++            return useChosen(false);
++        const uint k = issued.fetch_add(1, relaxed);
++        if (k >= pairs)
++            return useChosen(false);
++        size_t first = 0;
++        for (uint pass = 0; pass < 2; ++pass) {
++            // Alternate the first kernel to balance cold-row effects.
++            const uint side = (k ^ pass) & 1;
++            total = saved;
++            const auto begin = Clock::now();
++            const bool finished = run(side != 0, true);
++            const auto elapsed = Clock::now() - begin;
++            if (!finished) {
++                choice.store(0, relaxed);
++                fallback.fetch_add(1, relaxed);
++                if (pass)
++                    total = first;
++                else {
++                    total = saved;
++                    run(false, false);
++                }
++                return;
++            }
++            if (!pass)
++                first = total;
++            else if (first != total)
++                mismatch.store(true, relaxed);
++            if (total == cap) {
++                // A truncated tree is not representative of the full cost.
++                choice.store(0, relaxed);
++                return;
++            }
++            const auto ns = std::chrono::duration_cast<std::chrono::nanoseconds>(elapsed).count();
++            sum[side].fetch_add(std::sqrt(std::clamp<int64_t>(ns, 0, 1000000)), relaxed);
++        }
++        if (done.fetch_add(1, std::memory_order_acq_rel) + 1 == pairs)
++            choice.store(sum[1].load(relaxed) * 11 < sum[0].load(relaxed) * 10, relaxed);
++    }
+@@ -2498,0 +2623,12 @@
++            if (support) {
++                const auto started = work;
++                trial.paired(total, cap, [&](bool other, bool warmup) {
++                    if (warmup) {
++                        work = started;
++                        validSlots = 0;
++                    }
++                    extend(other ? alternative[index] : plans[index], 2);
++                    return true;
++                });
++                continue;
++            }
+@@ -2508,15 +2643,0 @@
+-            }
+-            const size_t saved = total, started = work;
+-            uint64_t nanos[2], visits[2];
+-            size_t answers[2];
+-            // Alternate the first plan so both orders get a warm probe.
+-            for (unsigned side : {k & 1u, (k & 1u) ^ 1u}) {
+-                total = saved;
+-                work = started;
+-                validSlots = 0;
+-                const auto begin = Clock::now();
+-                extend(side ? alternative[index] : plans[index], 2);
+-                const auto elapsed = Clock::now() - begin;
+-                nanos[side] = std::chrono::duration_cast<std::chrono::nanoseconds>(elapsed).count();
+-                visits[side] = work - started;
+-                answers[side] = total;
+@@ -2524,6 +2645,4 @@
+-            if (answers[0] != answers[1])
+-                std::abort();
+-            for (unsigned side = 0; side < 2; ++side) {
+-                const uint64_t score = std::sqrt(std::min<uint64_t>(nanos[side], 1000000));
+-                trial.sum[side].fetch_add(score, std::memory_order_relaxed);
+-            }
++            const auto begin = Clock::now();
++            extend(k % 2 ? alternative[index] : plans[index], 2);
++            const auto ns = std::chrono::duration_cast<std::chrono::nanoseconds>(Clock::now() - begin).count();
++            trial.sum[k % 2].fetch_add(std::sqrt(std::max<int64_t>(ns, 0)), std::memory_order_relaxed);
+@@ -2531 +2650 @@
+-                trial.choice.store(trial.sum[1].load() * 110 < trial.sum[0].load() * 100, std::memory_order_relaxed);
++                trial.choice.store(trial.sum[1].load() * 21 < trial.sum[0].load() * 20, std::memory_order_relaxed);
+@@ -2539,0 +2659,2 @@
++        if (!(rows.runs->changing & (1u << slot)))
++            return n;
+@@ -2549 +2670 @@
+-        return has(u, v, rows.runs->edge[slot], 0);
++        return across(u, v, slot);
+@@ -2550,0 +2672,92 @@
++    // Only the current prefix contributes edges. If this type is absent
++    // from the insertion stream, the static interval is the whole row.
++    bool across(uint u, uint v, uint slot) const {
++        auto list = rows.neighbors(u, slot);
++        if (list.size() <= 12 ? std::find(list.begin(), list.end(), v) != list.end()
++                              : std::binary_search(list.begin(), list.end(), v))
++            return true;
++        if (rows.runs->changing & (1u << slot)) {
++            const auto edge = rows.runs->edge[slot];
++            for (uint p = head[u]; p != none;) {
++                if (links[p].edge != edge)
++                    p = runs[p].next;
++                else if (links[p].to == v)
++                    return true;
++                else
++                    p = links[p].next;
++            }
++        }
++        return false;
++    }
++
++    // Step masks are in query vertex space, as is path[] on both
++    // kernels. The chosen static order always extends a connected prefix.
++    bool ordered(const EdgeRuns::BoundStep *step, uint &budget) {
++        const auto &types = *rows.runs;
++        const uint role = step->role;
++        const auto &r = types.roles[role];
++        auto parent = std::countr_zero(step->parents);
++        const auto otherParents = step->parents & (step->parents - 1);
++        auto width = degree(path[parent], r.slot[parent]);
++        for (uint mask = otherParents; mask; mask &= mask - 1) {
++            const auto i = std::countr_zero(mask);
++            const auto n = degree(path[i], r.slot[i]);
++            if (n < width) {
++                parent = i;
++                width = n;
++            }
++        }
++        if (!width)
++            return true;
++        const uint u = path[parent], slot = r.slot[parent];
++        const uint other = step->parents & ~(1u << parent);
++        const uint distinct = step->exclude & ~(1u << parent);
++        if (step->last && !other) {
++            for (uint bits = distinct; bits; bits &= bits - 1)
++                width -= adjacent(u, path[std::countr_zero(bits)], slot);
++            total += std::min<size_t>(cap - total, width);
++            return true;
++        }
++        if (width > budget)
++            return false;
++        budget -= width;
++        auto visit = [&](uint v) {
++            if (!(rows.masks[v] & (1u << role)))
++                return true;
++            for (uint bits = distinct; bits; bits &= bits - 1)
++                if (path[std::countr_zero(bits)] == v)
++                    return true;
++            for (uint bits = other; bits; bits &= bits - 1) {
++                auto i = std::countr_zero(bits);
++                if (!adjacent(path[i], v, r.slot[i]))
++                    return true;
++            }
++            if (step->last) {
++                ++total;
++                return true;
++            }
++            path[role] = v;
++            return ordered(step + 1, budget);
++        };
++        for (uint v : rows.neighbors(u, slot)) {
++            if (!visit(v))
++                return false;
++            if (total >= cap)
++                return true;
++        }
++        if (types.changing & (1u << slot)) {
++            for (uint p = head[u]; p != none;) {
++                if (links[p].edge != types.edge[slot]) {
++                    p = runs[p].next;
++                    continue;
++                }
++                if (!visit(links[p].to))
++                    return false;
++                if (total >= cap)
++                    return true;
++                p = links[p].next;
++            }
++        }
++        return true;
++    }
++
+@@ -2609,0 +2823,2 @@
++                if (siblings && (types.internal & pending))
++                    continue;
+@@ -2664 +2879,2 @@
+-        for (auto [a, b] : types.anchors) {
++        for (size_t i = 0; i < types.anchors.size(); ++i) {
++            auto [a, b] = types.anchors[i];
+@@ -2671 +2887,7 @@
+-                if ((rows.masks[path[a]] & (1u << a)) && (rows.masks[path[b]] & (1u << b)))
++                if (!(rows.masks[path[a]] & (1u << a)) || !(rows.masks[path[b]] & (1u << b)))
++                    continue;
++                trials[i].paired(total, cap, [&](bool fixed, bool) {
++                    if (fixed) {
++                        uint budget = 8192;
++                        return ordered(types.compiled[i].data(), budget);
++                    }
+@@ -2672,0 +2895,2 @@
++                    return true;
++                });
+@@ -3020 +3244 @@
+-        if (delta.runs)
++        if (delta.runs) {
+@@ -3021,0 +3246,3 @@
++            types.compile(orders, inputTypes);
++            trials.reset(new Trial[orders.size()]);
++        }
+@@ -3392,2 +3619,5 @@
+-        size_t alternate = 0;
+-        for (size_t i = 0; i < alternatives.size(); ++i)
++        size_t alternate = 0, trained = 0, pairedSamples = 0, fallbacks = 0;
++        const size_t selectors = delta.runs ? types.anchors.size() : alternatives.size();
++        for (size_t i = 0; i < selectors; ++i) {
++            if (trials[i].mismatch.load())
++                throw std::logic_error("search kernels disagree on a sampled prefix");
+@@ -3394,0 +3625,5 @@
++            trained += trials[i].choice.load() >= 0;
++            if (support.roles || delta.runs)
++                pairedSamples += trials[i].done.load();
++            fallbacks += trials[i].fallback.load();
++        }
+@@ -3401,0 +3637 @@
++                  << " trained=" << trained << " paired_samples=" << pairedSamples << " fallbacks=" << fallbacks

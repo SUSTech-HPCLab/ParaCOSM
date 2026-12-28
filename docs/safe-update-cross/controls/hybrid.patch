@@ -1,0 +1,84 @@
+--- sparse.cpp
++++ hybrid.cpp
+@@ -193,0 +194,5 @@
++    // For a large label product only a small fraction of the rows
++    // receive probes. Index hubs, borrowing short lists from the graph.
++    // Writers must wait until all borrowed rows have been released.
++    const bool borrow;
++    static constexpr size_t hub = 256;
+@@ -201 +206,2 @@
+-          runs(typed), skipOther((typed || projection) && !std::getenv("PCSM_SAFE_VERIFY")) {
++          runs(typed), skipOther((typed || projection) && !std::getenv("PCSM_SAFE_VERIFY")),
++          borrow(typed && skipOther && typed->vl > 1) {
+@@ -226 +232 @@
+-                    if (!skipOther || usedSource(v))
++                    if (!skipOther || (usedSource(v) && (!borrow || g.GetDegree(v) >= hub)))
+@@ -258 +264 @@
+-        if (runs || (!mutable_rows && by_label && !edge_labels && query.NumEdges() > query.NumVertices()))
++        if ((runs && !borrow) || (!mutable_rows && by_label && !edge_labels && query.NumEdges() > query.NumVertices()))
+@@ -281 +287 @@
+-        masks[v] = mask;
++        if (masks) masks[v] = mask;
+@@ -300,0 +307,2 @@
++            if (borrow && ids.size() < hub)
++                continue;
+@@ -1293,0 +1302 @@
++    const Graph *const raw;
+@@ -1301 +1310 @@
+-        : runs(r.runs), labels(r.labels.data()), stride(r.stride), offsets(r.offsets.get()), targets(r.targets.get()),
++        : runs(r.runs), raw(r.borrow ? &r.data : nullptr), labels(r.labels.data()), stride(r.stride), offsets(r.offsets.get()), targets(r.targets.get()),
+@@ -1314,0 +1324,2 @@
++        if (raw && raw->GetDegree(v) < Rows::hub)
++            return raw->GetNeighbors(v);
+@@ -1318 +1329,5 @@
+-    uint edgeLabel(const uint *ptr) const { return edge_labels ? edge_labels[ptr - targets] : 0; }
++    uint edgeLabel(uint v, const uint *ptr) const {
++        if (raw && raw->GetDegree(v) < Rows::hub)
++            return raw->GetNeighborLabels(v)[ptr - raw->GetNeighbors(v).data()];
++        return edge_labels ? edge_labels[ptr - targets] : 0;
++    }
+@@ -1430 +1445 @@
+-                    return rows.edgeLabel(&w) == l;
++                    return rows.edgeLabel(u, &w) == l;
+@@ -1434 +1449 @@
+-                return rows.edgeLabel(&*it) == l;
++                return rows.edgeLabel(u, &*it) == l;
+@@ -1873,2 +1888,2 @@
+-            if (Simple || (rows.edgeLabel(&v) == pivot.edge &&
+-                (rows.grouped() || rows.labels[v] == step.label)))
++            if (Simple || (((rows.grouped() && !rows.raw) || rows.labels[v] == step.label) &&
++                rows.edgeLabel(path[pivot.parent], &v) == pivot.edge))
+@@ -2267 +2282 @@
+-                if (rows.runs && (!fits(path[0], plan[0].need) || !fits(path[1], plan[1].need)))
++                if (rows.runs && rows.masks && (!fits(path[0], plan[0].need) || !fits(path[1], plan[1].need)))
+@@ -2292,0 +2308 @@
++    uint64_t inputTypes = 0;
+@@ -2295 +2311 @@
+-#pragma omp parallel for if(mode == "safe_parallel" && stream.size() >= 8192) num_threads(threads) schedule(static) reduction(|| : invalid, missing, loops, labelled)
++#pragma omp parallel for if(mode == "safe_parallel" && stream.size() >= 8192) num_threads(threads) schedule(static) reduction(|| : invalid, missing, loops, labelled) reduction(| : inputTypes)
+@@ -2305,0 +2322 @@
++        inputTypes |= uint64_t{1} << (e.label & 63);
+@@ -2314,0 +2332,17 @@
++        // This hash may collide. Only disjoint sets establish that
++        // every update is safe, including labels introduced by the stream.
++        uint64_t queryTypes = 0;
++        for (uint v = 0; v < gf->query_.NumVertices(); ++v)
++            for (uint l : gf->query_.GetNeighborLabels(v))
++                queryTypes |= uint64_t{1} << (l & 63);
++        if (!(inputTypes & queryTypes) && !std::getenv("PCSM_SAFE_VERIFY") && !stream.empty()) {
++            if (const char *path = std::getenv("PCSM_SAFE_TRACE"); path && !std::ofstream(path))
++                throw std::runtime_error("cannot open PCSM_SAFE_TRACE");
++            edges = stream.size();
++            std::cout << "Parallel applied=0 active=0 min_jobs=0 max_jobs=0 jobs=0 head_loads=0"
++                      << " partitions=0 advances=0 splits=0 shared=0 stolen=0 nested=0 nested_candidates=0"
++                      << " relayed=0 max_level=0 remote_candidates=0 remote_borrows=0 domains=0"
++                      << " replica_bytes=0 remote_loads=0 writers=0 search=0 write=0 span_ms=0 begin_ms=0 end_ms=0"
++                      << " algorithm=empty init=0 pipeline=0 tail=0\n";
++            return;
++        }
+@@ -2496 +2530 @@
+-                    if (rows.runs) {
++                    if (rows.runs && rows.masks) {
+@@ -2804 +2838 @@
+-                if (nextBlock.load(std::memory_order_relaxed) >= rows.blocks.size())
++                if (rows.borrow || nextBlock.load(std::memory_order_relaxed) >= rows.blocks.size())

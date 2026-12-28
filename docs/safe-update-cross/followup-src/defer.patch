@@ -1,0 +1,14 @@
+--- candidate.cpp
++++ defer.cpp
+@@ -153 +153 @@
+-    uint32_t all = 0;
++    uint32_t all = 0, inner = 0;
+@@ -182,0 +183,2 @@
++                    if (ids.size() > 1)
++                        inner |= 1u << v;
+@@ -2548,0 +2551,5 @@
++                // An unfactored leaf may be narrower but cannot close a
++                // cycle. Bind the core first and leave degree counts to
++                // the end, when all injectivity exclusions are known.
++                if (siblings && (types.inner & pending))
++                    continue;

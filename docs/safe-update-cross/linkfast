@@ -1,0 +1,8 @@
+#!/bin/bash
+set -euo pipefail
+cd build
+for b in "$@";do
+    obj="$b.o"
+    if [[ "$b" == ref ]];then obj=CMakeFiles/csm.dir/core/inter_executor/safe_updates.cpp.o;fi
+    sed "s|CMakeFiles/csm.dir/core/inter_executor/safe_updates.cpp.o|$obj|;s|CMakeFiles/csm.dir/matching_executor/main.cpp.o|runfast.o|;s|bin/csm|../${b}f|" CMakeFiles/csm.dir/link.txt | bash
+done

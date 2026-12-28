@@ -90,6 +90,24 @@ public:
     uint NumELabels() const { return elabel_count_; }
     uint GetDiameter() const;
 
+private:
+    friend class InterExecutor;
+    void InvalidateNeighborCache(uint v) {
+        if (v < hash_adj_.size() && !hash_adj_[v].empty())
+            hash_adj_[v].clear();
+    }
+
+    // Reserve space for a batch without making any edge visible.
+    void ReserveNeighbors(uint v, size_t count) {
+        // Bulk writers bypass AddEdge. Drop the cached row so later lookups
+        // fall back to the sorted adjacency, including newly inserted edges.
+        InvalidateNeighborCache(v);
+        const size_t need = neighbors_[v].size() + count;
+        neighbors_[v].reserve(need);
+        elabels_[v].reserve(need);
+    }
+
+public:
     void AddVertex(uint id, uint label);
     void RemoveVertex(uint id);
     void AddEdge(uint v1, uint v2, uint label);
@@ -103,6 +121,14 @@ public:
                                   size_t num_threads);
 
     void RemoveEdge(uint v1, uint v2);
+
+    // Each caller owns one adjacency row. Finish the batch after all rows join.
+    void InsertRow(uint v, const std::vector<uint>& head, const std::vector<uint>& next,
+                   uint* timestamps, std::vector<uint8_t>& inserted);
+    void FinishInsertions(size_t added, uint label_count) {
+        edge_count_ += added;
+        elabel_count_ = std::max(elabel_count_, label_count);
+    }
 
     uint GetVertexLabel(uint u) const;
     const std::vector<uint>& GetNeighbors(uint v) const;
@@ -130,6 +156,7 @@ public:
     }
 
     void LoadFromFile(const std::string &path);
+    bool TryLoadStaticGraph(const std::string& path, size_t threads);
     void LoadUpdateStream(const std::string &path);
     void PrintMetaData() const;
 };

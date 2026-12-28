@@ -45,19 +45,9 @@ private:
 
     mutable std::mutex enum_result_mutex_;
 
-    std::unique_ptr<tf::Executor> persistent_executor_;
-
-    // ---- Persistent thread pool (avoids OMP fork/join per update) ----
-    std::vector<std::thread> pool_workers_;
-    std::atomic<bool> pool_shutdown_{false};
-    std::atomic<uint64_t> pool_epoch_{0};
-    std::atomic<size_t> pool_next_item_{0};
-    std::atomic<size_t> pool_items_done_{0};
-    size_t pool_total_items_{0};
-    std::function<void(size_t, size_t)> pool_work_fn_;
-
-    void pool_worker_loop_(size_t tid);
-    void pool_dispatch_(size_t count, std::function<void(size_t, size_t)> fn);
+    // Installed only during an ordered Safe Update pass.
+    std::function<void(uint, const std::vector<uint>&, size_t&)> safe_layer_;
+    friend class InterExecutor;
 
     size_t NUMTHREAD;
     size_t auto_tuning;
@@ -66,11 +56,8 @@ private:
 public:
     Parallel_Graphflow(Graph& query_graph, Graph& data_graph, uint max_num_results,
             bool print_prep, bool print_enum, bool homo,  size_t NUMTHREAD, size_t auto_tuning);
-    ~Parallel_Graphflow() override {
-        pool_shutdown_.store(true, std::memory_order_release);
-        pool_epoch_.fetch_add(1, std::memory_order_release);
-        for (auto& w : pool_workers_) w.join();
-    };
+    // Returns false without changing the graph when the stream needs sequential handling.
+    bool TaskflowInsertions(size_t& changed, std::atomic_bool& stop);
 
     void Preprocessing() override;
     void InitialMatching() override;

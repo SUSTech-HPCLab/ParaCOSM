@@ -1,0 +1,23 @@
+--- candidate.cpp
++++ touch.cpp
+@@ -108 +108 @@
+-    std::vector<uint> codes;
++    std::unique_ptr<uint[]> codes;
+@@ -131 +131,4 @@
+-        codes.resize(g.NumVertices());
++        // All codes are overwritten. First-touch their uninitialized
++        // storage in the same parallel pass that remaps the labels.
++        codes.reset(new uint[g.NumVertices()]);
++        largePages(codes.get(), g.NumVertices());
+@@ -133 +136 @@
+-        for (size_t v = 0; v < codes.size(); ++v)
++        for (size_t v = 0; v < g.NumVertices(); ++v)
+@@ -203 +206 @@
+-    const std::vector<uint> &labels;
++    const std::span<const uint> labels;
+@@ -217 +220 @@
+-        : data(g), labels(projection ? projection->codes : g.vlabels_),
++        : data(g), labels(projection ? projection->codes.get() : g.vlabels_.data(), g.NumVertices()),
+@@ -764 +767 @@
+-    void build(const std::vector<InsertUnit> &stream, const std::vector<uint> &labels, size_t threads,
++    void build(const std::vector<InsertUnit> &stream, std::span<const uint> labels, size_t threads,

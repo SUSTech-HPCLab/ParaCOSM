@@ -1,0 +1,20 @@
+#!/bin/bash
+set -euo pipefail
+ulimit -c 0
+action=$1
+case $action in
+    repeat)
+        python3 screen.py held reff,candidatef AZ,LJ,LS,OK 10:30 16,32 6 0 3 >>exp/repeat.log
+        python3 validate.py held 10 30 3
+        python3 export.py held | awk -F, 'NR==1 || ($4>=10 && $4<30)' >repeats.csv
+        ;;
+    long)
+        python3 screen.py long reff,candidatef AZ,LJ,LS,OK 10:12 16,32 60 0 1 >exp/long.log
+        python3 export.py long >long.csv
+        ;;
+    scale)
+        LANES=0 python3 screen.py scale candidatef LJ 10:12 1,8,16,32,64,128 60 0 1 >exp/scale.log
+        python3 export.py scale >scale.csv
+        ;;
+    *) exit 2 ;;
+esac

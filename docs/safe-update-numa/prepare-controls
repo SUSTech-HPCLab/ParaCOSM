@@ -1,0 +1,9 @@
+#!/bin/bash
+set -euo pipefail
+sed 's/localStealing = true/localStealing = false/' safe_updates.cpp >flat.cpp
+grep -Fq 'localStealing = false' flat.cpp
+sed 's/if (last.leafA \&\& work >= 128)/if (false \&\& last.leafA \&\& work >= 128)/' safe_updates.cpp >nopair.cpp
+grep -Fq 'if (false && last.leafA' nopair.cpp
+sed -e "s/flags -g0/flags/" compile > compile-control
+bash compile-control flat nopair
+sha256sum new old flat nopair >controls.sha256

@@ -1,0 +1,17 @@
+#!/bin/bash
+set -euo pipefail
+python3 results.py --final >summary.log
+python3 validate.py
+python3 rounds.py
+python3 verify_traces.py
+python3 - <<'PY'
+import csv
+def read(f):
+    with open(f) as src:return list(csv.DictReader(src))
+assert read('trace_hashes.csv')==read('previous/trace_hashes.csv')
+PY
+python3 summarize.py
+python3 baseline.py
+python3 retirement.py
+python3 dashboard.py
+python3 report.py

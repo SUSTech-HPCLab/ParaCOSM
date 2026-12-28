@@ -1,0 +1,8 @@
+#!/bin/bash
+set -euo pipefail
+cd build
+flags=$(sed -n 's/^CXX_.* = //p' CMakeFiles/csm.dir/flags.make)
+for target in "$@";do
+    g++-12 $flags -c ../"$target.cpp" -o "$target.o"
+    sed "s|CMakeFiles/csm.dir/matching_executor/main.cpp.o|$target.o|;s|bin/csm|../$target|" CMakeFiles/csm.dir/link.txt | bash
+done

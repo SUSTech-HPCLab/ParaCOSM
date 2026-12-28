@@ -1,0 +1,7 @@
+ds,size,rank,q,class_rank,kind,leaves,expected_applied,reps,contrast,first_done,second_done,first_ms,second_ms,reason,extra_ms,factor,extra_init,extra_search,extra_write,extra_span_ms,extra_tail,extra_other,largest_increase
+AZ,9,24,Q_5,4,cyclic,1,88193,3,speed32,3,3,329.820162,398.36452,slower,68.544358,1.207823,0.007748,68.510273,0.017183,0.34325,0.039303,-0.030149,search
+AZ,10,12,Q_94,5,cyclic,4,74699,3,speed16,3,3,192.165603,238.089576,slower,45.923973,1.238981,0.044885,45.581132,0.27033,-0.050578,-0.018394,0.04602,search
+LS,7,17,Q_21,17,sparse,2,211050,3,speed16,3,0,2722.537008,,lost_completion,,,,,,,,,
+LS,7,17,Q_21,17,sparse,2,211050,3,speed32,3,0,1537.451306,,lost_completion,,,,,,,,,
+LS,9,13,Q_71,13,sparse,1,422100,3,speed16,3,3,1816.233835,3129.000488,slower,1312.766653,1.722796,28.050311,1283.45884,2.175806,1.784238,0.034545,-0.952849,search
+LS,9,13,Q_71,13,sparse,1,422100,3,speed32,3,3,1123.438772,1885.20763,slower,761.768858,1.678069,11.089928,754.639495,-0.363566,-0.064773,0.048994,-3.645993,search

@@ -1,0 +1,26 @@
+--- joint.cpp
++++ retry.cpp
+@@ -2054,0 +2055 @@
++    size_t allowance = SIZE_MAX;
+@@ -2055,0 +2057,4 @@
++        if (work > allowance) [[unlikely]] {
++            total = cap;
++            return;
++        }
+@@ -2626,4 +2631,7 @@
+-                    if (warmup) {
+-                        work = started;
+-                        validSlots = 0;
+-                    }
++                    // Different orders give the same depth a different
++                    // meaning. Invalidate the per-plan memo table on *every*
++                    // entry, including a retry after a partial traversal.
++                    work = started;
++                    validSlots = 0;
++                    if (warmup && other)
++                        allowance = started + 65536;
+@@ -2631 +2639,3 @@
+-                    return true;
++                    const bool complete = work <= allowance;
++                    allowance = SIZE_MAX;
++                    return complete;

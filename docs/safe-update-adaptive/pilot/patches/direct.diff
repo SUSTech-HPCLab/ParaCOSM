@@ -1,0 +1,57 @@
+--- joint.cpp
++++ direct.cpp
+@@ -153 +152,0 @@
+-    std::array<uint64_t, 256> allowed{};
+@@ -192 +190,0 @@
+-                allowed[x] |= uint64_t{1} << (edges[i] & 63);
+@@ -312,28 +310,3 @@
+-        const auto x = labels[v];
+-        // Holes in the vertex numbering have no incident edges.
+-        const uint64_t filter = x < runs->vl ? runs->allowed[x] : 0;
+-        const bool stage = skipOther && runs->vl > 1;
+-        auto bucket = [&](size_t j) {
+-            if (stage && !(filter & (uint64_t{1} << (edges[j] & 63))))
+-                return 0u;
+-            return runs->code(x, labels[ids[j]], edges[j]);
+-        };
+-        // Most rows keep very few typed neighbours. Stage only those
+-        // hits, retaining order. Overflow takes the ordinary second pass.
+-        struct Hit { uint to, edge, group; };
+-        std::array<Hit, 32> hits;
+-        size_t kept = 0;
+-        if (stage) {
+-            for (size_t j = 0; j < ids.size(); ++j) {
+-                const uint b = bucket(j);
+-                if (!b)
+-                    continue;
+-                ++freq[b];
+-                if (kept < hits.size())
+-                    hits[kept] = {ids[j], edges[j], b};
+-                ++kept;
+-            }
+-        } else {
+-            for (size_t j = 0; j < ids.size(); ++j)
+-                ++freq[bucket(j)];
+-        }
++        auto bucket = [&](size_t j) { return runs->code(labels[v], labels[ids[j]], edges[j]); };
++        for (size_t j = 0; j < ids.size(); ++j)
++            ++freq[bucket(j)];
+@@ -350,8 +322,0 @@
+-        if (stage && kept <= hits.size()) {
+-            for (size_t j = 0; j < kept; ++j) {
+-                const auto p = pos[hits[j].group]++;
+-                targets[p] = hits[j].to;
+-                edge_labels[p] = hits[j].edge;
+-            }
+-            return;
+-        }
+@@ -371,7 +336,2 @@
+-            if (v + 16 < std::min(vertices, (k + 1) * span)) {
+-                if (runs && skipOther) {
+-                    if (usedSource(v + 16))
+-                        __builtin_prefetch(data.GetNeighborLabels(v + 16).data());
+-                } else
+-                    __builtin_prefetch(adj[v + 16].data());
+-            }
++            if (v + 16 < std::min(vertices, (k + 1) * span))
++                __builtin_prefetch(adj[v + 16].data());

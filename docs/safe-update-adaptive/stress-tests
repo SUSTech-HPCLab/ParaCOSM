@@ -1,0 +1,14 @@
+#!/bin/bash
+set -euo pipefail
+mkdir -p exp
+ulimit -c 0
+cpus=$(for n in 0 1 2 3;do seq $((n*48+32)) 2 $((n*48+46));done|paste -sd,)
+export TMPDIR=$PWD/exp TMP=$PWD/exp TEMP=$PWD/exp
+for exe in switch-cli stress-cli; do
+    echo "$exe"
+    taskset -c "$cpus" python3 check_adaptive.py "./$exe" 64
+done
+python3 check_retries.py retries.csv >exp/check-retries.log
+echo 'Full retry traces matched'
+./suite switch-cli | tee exp/switch-tests.log
+if grep -q FAIL exp/switch-tests.log;then exit 1;fi

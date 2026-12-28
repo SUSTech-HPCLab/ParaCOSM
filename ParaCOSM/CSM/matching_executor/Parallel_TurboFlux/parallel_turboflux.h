@@ -178,7 +178,7 @@ private:
         size_t &num_results, 
          uint depth, size_t thread_id);
 
-         inline bool ProcessVertex(uint u, uint u_min, size_t v_idx, 
+         bool ProcessVertex(uint u, uint u_min, size_t v_idx,
             std::vector<uint>& m, 
             size_t &num_results, 
              uint depth, size_t order_index, size_t thread_id);
@@ -203,7 +203,7 @@ private:
                                       size_t& num_results, uint max_ts,
                                       size_t lo, size_t hi);
 
-    inline bool ProcessVertex_queue(uint u, uint u_min, size_t v_idx, 
+    bool ProcessVertex_queue(uint u, uint u_min, size_t v_idx,
         std::vector<uint>& m, 
         size_t &num_results, 
          uint depth, size_t order_index, size_t thread_id);

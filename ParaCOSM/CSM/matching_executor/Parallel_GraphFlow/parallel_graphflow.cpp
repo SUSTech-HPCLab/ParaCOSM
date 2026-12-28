@@ -70,13 +70,6 @@ Parallel_Graphflow::Parallel_Graphflow(Graph& query_graph, Graph& data_graph,
     local_vec_m = std::vector<std::vector<uint>>(BIG_THREAD, std::vector<uint>(query_.NumVertices())); 
     local_vec_visited_local = std::vector<std::vector<bool>>(BIG_THREAD, std::vector<bool>(data_.NumVertices(), false));
 
-    persistent_executor_ = std::make_unique<tf::Executor>(NUMTHREAD > 0 ? NUMTHREAD : 1);
-
-    // Create persistent worker threads (NUMTHREAD-1 workers + main thread = NUMTHREAD total)
-    size_t n_workers = (NUMTHREAD > 1) ? NUMTHREAD - 1 : 0;
-    for (size_t i = 0; i < n_workers; i++) {
-        pool_workers_.emplace_back(&Parallel_Graphflow::pool_worker_loop_, this, i);
-    }
 }
 
 void Parallel_Graphflow::Preprocessing()
@@ -492,60 +485,6 @@ void Parallel_Graphflow::FindMatches_taskflow_local(
     }
 }
 
-// ---- Persistent Thread Pool Implementation ----
-
-void Parallel_Graphflow::pool_worker_loop_(size_t tid)
-{
-    uint64_t last_epoch = pool_epoch_.load(std::memory_order_relaxed);
-
-    while (!pool_shutdown_.load(std::memory_order_relaxed))
-    {
-        // Spin-wait for new work (hybrid: brief spin then yield)
-        uint64_t cur = pool_epoch_.load(std::memory_order_acquire);
-        if (cur == last_epoch) {
-            std::this_thread::yield();
-            continue;
-        }
-        last_epoch = cur;
-
-        // Claim and process items via atomic fetch-add
-        while (true) {
-            size_t idx = pool_next_item_.fetch_add(1, std::memory_order_relaxed);
-            if (idx >= pool_total_items_) break;
-            pool_work_fn_(idx, tid);
-            pool_items_done_.fetch_add(1, std::memory_order_release);
-        }
-    }
-}
-
-void Parallel_Graphflow::pool_dispatch_(size_t count, std::function<void(size_t, size_t)> fn)
-{
-    if (count == 0) return;
-
-    pool_total_items_ = count;
-    pool_next_item_.store(0, std::memory_order_relaxed);
-    pool_items_done_.store(0, std::memory_order_relaxed);
-    pool_work_fn_ = std::move(fn);
-
-    // Wake workers by incrementing epoch
-    pool_epoch_.fetch_add(1, std::memory_order_release);
-
-    // Main thread participates (tid = NUMTHREAD-1, last slot)
-    const size_t main_tid = NUMTHREAD - 1;
-    while (true) {
-        size_t idx = pool_next_item_.fetch_add(1, std::memory_order_relaxed);
-        if (idx >= pool_total_items_) break;
-        pool_work_fn_(idx, main_tid);
-        pool_items_done_.fetch_add(1, std::memory_order_release);
-    }
-
-    // Wait for all items to complete
-    while (pool_items_done_.load(std::memory_order_acquire) < pool_total_items_) {
-        std::this_thread::yield();
-    }
-}
-
-
 /**
  * @brief Best-performing parallel matching: PFM2 + schedule(dynamic,1).
  *
@@ -560,6 +499,10 @@ void Parallel_Graphflow::taskflow_findmatches_layer(
     std::vector<uint> m,
     size_t &num_results)
 {
+    if (safe_layer_) {
+        safe_layer_(order_index, m, num_results);
+        return;
+    }
     Parallel_FindMatches2(order_index, depth, m, num_results);
 }
 
@@ -1068,12 +1011,12 @@ void Parallel_Graphflow::Parallel_FindMatches(uint order_index, uint depth, std:
         
             // find u_min
             const auto& q_nbrs2 = query_.GetNeighbors(u2);
-            // const auto& q_nbr_labels2 = query_.GetNeighborLabels(u2);
+            const auto& q_nbr_labels2 = query_.GetNeighborLabels(u2);
 
             for (uint i2 = 0u; i2 < q_nbrs2.size(); i2++)
             {
                 const uint u_other2 = q_nbrs2[i2];
-                const uint u_other_label2 = q_nbr_labels[i2];
+                const uint u_other_label2 = q_nbr_labels2[i2];
         
                 if (m[u_other2] == UNMATCHED) continue;
         
@@ -1276,12 +1219,12 @@ void Parallel_Graphflow::Parallel_FindMatches2(uint order_index, uint depth, std
         
             // find u_min
             const auto& q_nbrs2 = query_.GetNeighbors(u2);
-            // const auto& q_nbr_labels2 = query_.GetNeighborLabels(u2);
+            const auto& q_nbr_labels2 = query_.GetNeighborLabels(u2);
 
             for (uint i2 = 0u; i2 < q_nbrs2.size(); i2++)
             {
                 const uint u_other2 = q_nbrs2[i2];
-                const uint u_other_label2 = q_nbr_labels[i2];
+                const uint u_other_label2 = q_nbr_labels2[i2];
         
                 if (m[u_other2] == UNMATCHED) continue;
         
@@ -2437,12 +2380,12 @@ void Parallel_Graphflow::Process_vertex_queue(uint order_index, uint depth, std:
         
             // find u_min
             const auto& q_nbrs2 = query_.GetNeighbors(u2);
-            // const auto& q_nbr_labels2 = query_.GetNeighborLabels(u2);
+            const auto& q_nbr_labels2 = query_.GetNeighborLabels(u2);
 
             for (uint i2 = 0u; i2 < q_nbrs2.size(); i2++)
             {
                 const uint u_other2 = q_nbrs2[i2];
-                const uint u_other_label2 = q_nbr_labels[i2];
+                const uint u_other_label2 = q_nbr_labels2[i2];
         
                 if (m[u_other2] == UNMATCHED) continue;
         
@@ -2600,12 +2543,12 @@ bool Parallel_Graphflow::ProcessNeighbor_queue(
 
   // find u_min
   const auto& q_nbrs2 = query_.GetNeighbors(u2);
-  // const auto& q_nbr_labels2 = query_.GetNeighborLabels(u2);
+  const auto& q_nbr_labels2 = query_.GetNeighborLabels(u2);
 
   for (uint i2 = 0u; i2 < q_nbrs2.size(); i2++)
   {
       const uint u_other2 = q_nbrs2[i2];
-      const uint u_other_label2 = q_nbr_labels[i2];
+      const uint u_other_label2 = q_nbr_labels2[i2];
 
       if (m[u_other2] == UNMATCHED) continue;
 
@@ -2926,6 +2869,22 @@ void Parallel_Graphflow::AddEdge(uint v1, uint v2, uint label)
     if (max_num_results_ == 0) return;
 
     size_t num_results = 0ul;
+    auto match = [&](uint i) {
+        // Safe search checks injectivity locally and needs no visited bitmap.
+        if (safe_layer_) {
+            safe_layer_(i, m, num_results);
+            return;
+        }
+        auto mark = [&](bool value) {
+            visited_[v1] = visited_[v2] = value;
+            for (auto& local : local_vec_visited_local) {
+                local[v1] = local[v2] = value;
+            }
+        };
+        mark(true);
+        taskflow_findmatches_layer(i, 2, m, num_results);
+        mark(false);
+    };
     for (uint i = 0; i < query_.NumEdges(); i++)
     {
         uint u1 = order_vs_[i][0], u2 = order_vs_[i][1];
@@ -2939,24 +2898,7 @@ void Parallel_Graphflow::AddEdge(uint v1, uint v2, uint label)
         ) {
             m[u1] = v1;
             m[u2] = v2;
-            visited_[v1] = true;
-            visited_[v2] = true;
-
-            
-            for(size_t i = 0; i< local_vec_visited_local.size(); i++){
-                local_vec_visited_local[i][v1] = true;
-                local_vec_visited_local[i][v2] = true; 
-            }
-
-            taskflow_findmatches_layer(i, 2, m, num_results);
-
-            for(size_t i = 0; i< local_vec_visited_local.size(); i++){
-                local_vec_visited_local[i][v1] = false;
-                local_vec_visited_local[i][v2] = false; 
-            }
-
-            visited_[v1] = false;
-            visited_[v2] = false;
+            match(i);
             m[u1] = UNMATCHED;
             m[u2] = UNMATCHED;
 
@@ -2971,23 +2913,7 @@ void Parallel_Graphflow::AddEdge(uint v1, uint v2, uint label)
         ) {
             m[u1] = v2;
             m[u2] = v1;
-            visited_[v2] = true;
-            visited_[v1] = true;
-
-            for(size_t i = 0; i< local_vec_visited_local.size(); i++){
-                local_vec_visited_local[i][v1] = true;
-                local_vec_visited_local[i][v2] = true; 
-            }
-
-            taskflow_findmatches_layer(i, 2, m, num_results);
-
-            for(size_t i = 0; i< local_vec_visited_local.size(); i++){
-                local_vec_visited_local[i][v1] = false;
-                local_vec_visited_local[i][v2] = false; 
-            }
-
-            visited_[v2] = false;
-            visited_[v1] = false;
+            match(i);
             m[u1] = UNMATCHED;
             m[u2] = UNMATCHED;
 

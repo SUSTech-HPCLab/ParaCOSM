@@ -1,0 +1,5 @@
+--- domain.cpp
++++ prop.cpp
+@@ -3047,0 +3048,2 @@
++        if (support.roles)
++            support.tighten(rows, delta, threads);

@@ -1,0 +1,30 @@
+--- candidate.cpp
++++ four.cpp
+@@ -409 +409 @@
+-    uint8_t keyA = 0, keyB = 0, keyC = 0;
++    uint8_t keyA = 0, keyB = 0, keyC = 0, keyD = 0;
+@@ -1107,2 +1107,6 @@
+-        if (keys <= (packThree ? 3 : 2) && d > 2u + keys) {
+-            if (keys == 3)
++        if (keys <= (packThree ? 4 : 2) && d > 2u + keys) {
++            if (keys == 4) {
++                const uint rem = deps & (deps - 1);
++                step.keyD = std::countr_zero(rem & (rem - 1));
++            }
++            if (keys >= 3)
+@@ -1800,0 +1805 @@
++    std::unique_ptr<uint[]> fourth;
+@@ -1908,2 +1913,5 @@
+-            const size_t i = cacheSlot(x, y, d);
+-            if (depths[i] == d && memo[i].a == x && memo[i].b == y) {
++            if (step.keyD && !fourth)
++                fourth.reset(new uint[memoSize]);
++            const uint w = step.keyD ? path[step.keyD] : 0;
++            const size_t i = cacheSlot(x ^ (w * 59u), y, d);
++            if (depths[i] == d && memo[i].a == x && memo[i].b == y && (!step.keyD || fourth[i] == w)) {
+@@ -1917,0 +1926,2 @@
++                if (step.keyD)
++                    fourth[i] = w;
+@@ -2776 +2786 @@
+-                orderByWidth(query, order, rows.vertices <= (1u << 21) ? 3 : 2);
++                orderByWidth(query, order, rows.vertices <= (1u << 21) ? 4 : 2);

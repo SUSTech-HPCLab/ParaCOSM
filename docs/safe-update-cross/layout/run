@@ -1,0 +1,42 @@
+#!/bin/bash
+set -euo pipefail
+ulimit -c 0
+case "$1" in
+sources|build)
+    while read -r p b;do patch -s -o "$b.cpp" "$p.cpp" <"layout/$b.patch";done <layout/parents
+    python3 instrument.py candidate touch gate stage prune partial
+    sha256sum -c layout/digest.sha256
+    if [[ $1 == sources ]];then exit 0;fi
+    for b in phase_candidate phase_touch phase_gate phase_stage phase_prune phase_partial buffer;do
+        ./cc-fast "$b"
+        ./linkfast "$b"
+    done
+    cp buffer.cpp buffer-cli.cpp
+    ./cc buffer-cli
+    ;;
+diagnose)
+    sweep() {
+        python3 spare.py "$1" "$2" "$3" 0:5 16 6 0 1 >"exp/$1.log"
+        python3 phase_export.py "$1" >"$1.csv"
+    }
+    sweep clocks phase_candidatef AZ,LJ,LS,OK
+    sweep filter phase_candidatef,phase_gatef,phase_stagef OK
+    sweep firsttouch phase_candidatef,phase_touchf LJ
+    sweep compact phase_candidatef,phase_prunef,phase_partialf LJ,OK
+    python3 phase_report.py
+    ;;
+check)
+    ./suite buffer-cli >exp/buffersuite.log
+    if grep -q FAIL exp/buffersuite.log;then exit 1;fi
+    ./layout/sanitize-buffer >exp/buffer-asan.log 2>&1
+    ASAN_OPTIONS=detect_leaks=0 python3 check_buffer.py ./buffer-checked | tee -a exp/buffer-asan.log
+    python3 check_buffer.py ./buffer-cli | tee exp/buffer-wedge.log
+    DATASETS=LJ,OK CAP=12 python3 verifytraces.py candidatef bufferf 0 3 4096 0 >exp/buffertraces.log
+    python3 layout/evidence.py
+    ;;
+confirm)
+    python3 screen.py confirm candidatef,bufferf LJ,OK 10:14 16,32 6 0 1 >exp/confirm.log
+    python3 export.py confirm >confirm.csv
+    ;;
+*) exit 2 ;;
+esac

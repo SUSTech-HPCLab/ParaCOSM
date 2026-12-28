@@ -126,7 +126,16 @@ inline void RunUpdates_InterExecutor(Graph& data_graph, matching* mm, size_t& nu
 
     InterExecutor executor(data_graph, mm);
 
-    if (update_mode == "batch") {
+    if (update_mode == "taskflow") {
+        executor.BatchUpdates_Taskflow(
+            num_v_updates, num_e_updates, unsafe_updates, count,
+            positive_num_results_last, negative_num_results_last, reach_time_limit);
+    } else if (update_mode == "safe_parallel" || update_mode == "safe_tf" || update_mode == "safe_omp" ||
+        update_mode == "safe_tf_outer" || update_mode == "safe_omp_outer" ||
+        update_mode == "safe_tf_rescan" || update_mode == "safe_omp_rescan") {
+        executor.SafeUpdates(num_e_updates, unsafe_updates, positive_num_results_last,
+                             negative_num_results_last, reach_time_limit, num_threads, update_mode);
+    } else if (update_mode == "batch") {
         executor.BatchUpdates(
             num_v_updates, num_e_updates, unsafe_updates, count,
             positive_num_results_last, negative_num_results_last, reach_time_limit);
@@ -162,6 +171,11 @@ inline void RunUpdates_InterExecutor(Graph& data_graph, matching* mm, size_t& nu
         executor.BatchUpdates_AllAtOnce(
             num_v_updates, num_e_updates, unsafe_updates, count,
             positive_num_results_last, negative_num_results_last, reach_time_limit, num_threads);
+    } else if (update_mode == "versioned") {
+        executor.BatchUpdates_Versioned(
+            num_v_updates, num_e_updates, unsafe_updates, count,
+            positive_num_results_last, negative_num_results_last, reach_time_limit, num_threads);
+#ifndef PCSM_CPU_ONLY
     } else if (update_mode == "gpu") {
         executor.BatchUpdates_GPU(
             num_v_updates, num_e_updates, unsafe_updates, count,
@@ -178,14 +192,11 @@ inline void RunUpdates_InterExecutor(Graph& data_graph, matching* mm, size_t& nu
         executor.BatchUpdates_GPU_BFS_Single(
             num_v_updates, num_e_updates, unsafe_updates, count,
             positive_num_results_last, negative_num_results_last, reach_time_limit);
-    } else if (update_mode == "versioned") {
-        executor.BatchUpdates_Versioned(
-            num_v_updates, num_e_updates, unsafe_updates, count,
-            positive_num_results_last, negative_num_results_last, reach_time_limit, num_threads);
     } else if (update_mode == "gpu_bfs_versioned") {
         executor.BatchUpdates_GPU_BFS_Versioned(
             num_v_updates, num_e_updates, unsafe_updates, count,
             positive_num_results_last, negative_num_results_last, reach_time_limit);
+#endif
     } else {
         // default fallback
         executor.BatchUpdates3(
@@ -298,11 +309,21 @@ int main(int argc, char *argv[])
     app.add_option("--auto-tuning", auto_tuning, "Framework will tune the thread number with query vertex");
     app.add_option("-m,--update-mode", update_mode,
         "Update strategy: batch | batch2 | batch3 | batch4 | openmp | queue | "
-        "single | persistent | batch_all | versioned | gpu | gpu_all | gpu_bfs | "
-        "gpu_bfs_single | gpu_bfs_versioned");
+        "single | persistent | taskflow | batch_all | versioned | safe_parallel | "
+        "safe_tf | safe_omp | safe_{tf,omp}_{outer,rescan}"
+#ifndef PCSM_CPU_ONLY
+        " | gpu | gpu_all | gpu_bfs | gpu_bfs_single | gpu_bfs_versioned"
+#endif
+    );
 
     
     CLI11_PARSE(app, argc, argv);
+#ifdef PCSM_CPU_ONLY
+    if (update_mode.starts_with("gpu")) {
+        std::cerr << "GPU modes require a build with PCSM_ENABLE_CUDA=ON\n";
+        return 2;
+    }
+#endif
 
     // ----- Batch mode: --query-dir loads data + stream ONCE, runs all queries -----
     if (!query_dir.empty()) {
@@ -433,7 +454,9 @@ int main(int argc, char *argv[])
     query_graph.PrintMetaData();
 
     Graph data_graph {};
-    data_graph.LoadFromFile(initial_path);
+    if (update_mode != "taskflow" || algorithm != "parallel_graphflow" ||
+        !data_graph.TryLoadStaticGraph(initial_path, thread_num))
+        data_graph.LoadFromFile(initial_path);
     data_graph.PrintMetaData();
     Print_Time("Load Graphs: ", start);
 
@@ -543,10 +566,16 @@ int main(int argc, char *argv[])
 
         // Select update strategy (mode variable removed as it's not used)
 
-        RunUpdates_InterExecutor(
-            data_graph, mm, num_v_updates, num_e_updates, unsafe_updates, count,
-            positive_num_results_last, negative_num_results_last, reach_time_limit, update_mode,
-            thread_num);
+        try {
+            RunUpdates_InterExecutor(
+                data_graph, mm, num_v_updates, num_e_updates, unsafe_updates, count,
+                positive_num_results_last, negative_num_results_last, reach_time_limit,
+                update_mode, thread_num);
+        } catch (const std::exception& ex) {
+            std::cerr << "Update error: " << ex.what() << '\n';
+            delete mm;
+            return 2;
+        }
 
         // while (!data_graph.updates_.empty() && !reach_time_limit) {
             // ProcessBatchUpdates(data_graph, mm, num_v_updates, num_e_updates, unsafe_updates, count, 
