@@ -1,0 +1,123 @@
+--- skew.cpp
++++ roles.cpp
+@@ -152,0 +153 @@
++    std::array<uint, 32> conflict{};
+@@ -321 +322,3 @@
+-            if (skipOther && !usedSource(v))
++            if (skipOther && !usedSource(v)) {
++                if (masks)
++                    masks[v] = 0;
+@@ -322,0 +326 @@
++            }
+@@ -866,0 +871,62 @@
++
++// Full-stream support is a necessary condition, never proof of a
++// visible edge. Refine role domains by one-hop constraints before
++// publishing them. No worker observes a partially refined domain.
++void refine(Rows &rows, const Delta &delta, EdgeRuns &types, size_t threads) {
++    auto n = rows.vertices;
++    auto &roles = types.roles;
++    std::unique_ptr<uint[]> next(new uint[n]);
++    std::vector<std::array<uint, 32>> conflicts(threads);
++#pragma omp parallel num_threads(threads)
++    {
++#pragma omp for schedule(static)
++        for (uint v = 0; v < n; ++v) {
++            const auto have = rows.masks[v];
++            uint possible = 0;
++            if (have)
++                for (uint mask = types.all; mask; mask &= mask - 1) {
++                    uint i = std::countr_zero(mask);
++                    if ((have & roles[i].need) == roles[i].need)
++                        possible |= 1u << i;
++                }
++            rows.masks[v] = possible;
++        }
++        for (int pass = 0; pass < 2; ++pass) {
++#pragma omp for schedule(dynamic, 2048)
++            for (uint v = 0; v < n; ++v) {
++                auto choices = rows.masks[v];
++                if (!choices) {
++                    next[v] = 0;
++                    continue;
++                }
++                std::array<uint, 17> supports{};
++                for (uint c = 1; c <= types.maxWidth; ++c)
++                    for (auto w : rows.neighbors(v, c))
++                        supports[c] |= rows.masks[w];
++                for (auto p = delta.scratch[v]; p != Delta::none; p = delta.links[p].next) {
++                    const auto &link = delta.links[p];
++                    supports[types.code(0, 0, link.edge)] |= rows.masks[link.to];
++                }
++                for (uint mask = choices; mask; mask &= mask - 1) {
++                    uint i = std::countr_zero(mask);
++                    for (uint m = roles[i].adjacent; m; m &= m - 1) {
++                        const uint j = std::countr_zero(m);
++                        if (!(supports[roles[i].slot[j]] & (1u << j))) {
++                            choices &= ~(1u << i);
++                            break;
++                        }
++                    }
++                }
++                next[v] = choices;
++                if (pass == 1)
++                    for (uint m = choices; m; m &= m - 1)
++                        conflicts[omp_get_thread_num()][std::countr_zero(m)] |= choices;
++            }
++#pragma omp single
++            rows.masks.swap(next);
++        }
++    }
++    for (auto &part : conflicts)
++        for (uint i = 0; i < 32; ++i)
++            types.conflict[i] |= part[i];
++}
+@@ -2317 +2383 @@
+-    void typedDfs(uint32_t bound) {
++    void typedDfs(uint32_t bound, uint32_t pending) {
+@@ -2323 +2389 @@
+-            for (uint todo = a.adjacent & ~bound; todo; todo &= todo - 1) {
++            for (uint todo = a.adjacent & pending; todo; todo &= todo - 1) {
+@@ -2327,0 +2394,19 @@
++                // A pendant role can be integrated as soon as no
++                // unbound role can share any candidate with it.
++                if (std::has_single_bit(types.roles[j].adjacent) &&
++                    !(types.conflict[j] & (pending ^ (1u << j)))) {
++                    size_t factor = n;
++                    for (uint m = bound & types.conflict[j] & ~(1u << i); m; m &= m - 1)
++                        factor -= adjacent(path[i], path[std::countr_zero(m)], a.slot[j]);
++                    if (!factor)
++                        return;
++                    if (std::has_single_bit(pending)) {
++                        total += std::min(cap - total, factor);
++                        return;
++                    }
++                    const auto before = total;
++                    typedDfs(bound, pending ^ (1u << j));
++                    const auto added = total - before;
++                    total = added > (cap - before) / factor ? cap : before + added * factor;
++                    return;
++                }
+@@ -2339,2 +2424,2 @@
+-        const auto next = bound | (1u << role);
+-        if (next == types.all && !other) {
++        const auto remaining = pending ^ (1u << role);
++        if (!remaining && !other) {
+@@ -2347 +2432 @@
+-            if (!fits(v, r.need))
++            if (!(rows.masks[v] & (1u << role)))
+@@ -2357 +2442 @@
+-            if (next == types.all)
++            if (!remaining)
+@@ -2361 +2446 @@
+-                typedDfs(next);
++                typedDfs(bound | (1u << role), remaining);
+@@ -2388,2 +2473,3 @@
+-                if (fits(path[a], types.roles[a].need) && fits(path[b], types.roles[b].need))
+-                    typedDfs((1u << a) | (1u << b));
++                const auto bound = (1u << a) | (1u << b);
++                if ((rows.masks[path[a]] & (1u << a)) && (rows.masks[path[b]] & (1u << b)))
++                    typedDfs(bound, types.all ^ bound);
+@@ -2711,0 +2798,2 @@
++        if (delta.runs)
++            refine(rows, delta, types, threads);

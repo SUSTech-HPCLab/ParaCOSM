@@ -1,0 +1,68 @@
+--- mix.cpp
++++ limbs.cpp
+@@ -153 +153 @@
+-    std::array<uint, 32> conflict{};
++    std::array<uint, 32> conflict{}, siblings{};
+@@ -918,0 +919,12 @@
++        }
++    }
++    for (uint m = types.all; m; m &= m - 1) {
++        const uint i = std::countr_zero(m);
++        if (!std::has_single_bit(roles[i].adjacent))
++            continue;
++        const uint parent = std::countr_zero(roles[i].adjacent);
++        for (uint k = types.all; k; k &= k - 1) {
++            const uint j = std::countr_zero(k);
++            if (roles[j].adjacent == roles[i].adjacent &&
++                roles[j].slot[parent] == roles[i].slot[parent])
++                types.siblings[i] |= 1u << j;
+@@ -2364 +2376 @@
+-        if (rows.neighbors(u, slot).size() > rows.neighbors(v, slot).size())
++        if (degree(u, slot) > degree(v, slot))
+@@ -2369,0 +2382,23 @@
++        // Residual components can multiply when neither an edge nor
++        // a possible injectivity conflict connects their domains.
++        if (std::popcount(pending) > 2) {
++            uint part = 0, todo = pending & (0u - pending);
++            while (todo) {
++                const uint i = std::countr_zero(todo);
++                part |= 1u << i;
++                todo |= (types.roles[i].adjacent | types.conflict[i]) & pending;
++                todo &= ~part;
++            }
++            if (part != pending) {
++                const auto before = total;
++                typedDfs(bound, part);
++                const auto factor = total - before;
++                if (!factor)
++                    return;
++                total = before;
++                typedDfs(bound, pending ^ part);
++                const auto added = total - before;
++                total = added > (cap - before) / factor ? cap : before + added * factor;
++                return;
++            }
++        }
+@@ -2381,3 +2416,3 @@
+-                if (std::has_single_bit(types.roles[j].adjacent) &&
+-                    !(types.conflict[j] & (pending ^ (1u << j)))) {
+-                    size_t factor = n;
++                const uint siblings = types.siblings[j] & pending;
++                if (siblings && !(types.conflict[j] & (pending ^ siblings))) {
++                    size_t available = n;
+@@ -2385,2 +2420,2 @@
+-                        factor -= adjacent(path[i], path[std::countr_zero(m)], a.slot[j]);
+-                    if (!factor)
++                        available -= adjacent(path[i], path[std::countr_zero(m)], a.slot[j]);
++                    if (available < unsigned(std::popcount(siblings)))
+@@ -2388 +2423,6 @@
+-                    if (std::has_single_bit(pending)) {
++                    size_t factor = 1;
++                    for (uint m = siblings; m && factor < cap; m &= m - 1) {
++                        factor = factor > cap / available ? cap : factor * available;
++                        --available;
++                    }
++                    if (pending == siblings) {
+@@ -2393 +2433 @@
+-                    typedDfs(bound, pending ^ (1u << j));
++                    typedDfs(bound, pending ^ siblings);

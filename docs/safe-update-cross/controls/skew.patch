@@ -1,0 +1,148 @@
+--- hybrid.cpp
++++ skew.cpp
+@@ -147,0 +148,8 @@
++    struct Role {
++        uint32_t adjacent = 0, need = 0;
++        std::array<uint8_t, 32> slot{};
++    };
++    std::array<Role, 32> roles{};
++    std::array<uint, 17> edge{};
++    uint32_t all = 0;
++    std::vector<std::pair<uint, uint>> anchors;
+@@ -172,0 +181,9 @@
++                }
++                if (vl == 1) {
++                    all |= 1u << v;
++                    roles[v].adjacent |= 1u << ids[i];
++                    roles[v].slot[ids[i]] = c;
++                    auto &need = roles[v].need;
++                    uint bit = 1u << (c - 1);
++                    need |= bit | ((need & bit) << 16);
++                    edge[c] = edges[i];
+@@ -703,0 +721,15 @@
++    // Contiguous same-edge runs in an incoming list. Each skip points
++    // to the first *older* link outside that run. No visibility test.
++    struct Run { uint next, count; };
++    std::unique_ptr<Run[]> runs;
++    void indexRuns(uint p) {
++        while (p != none) {
++            uint first = p, count = 0;
++            do {
++                p = links[p].next;
++                ++count;
++            } while (p != none && links[p].edge == links[first].edge);
++            for (uint j = first; j != p; j = links[j].next)
++                runs[j] = {p, count--};
++        }
++    }
+@@ -1353,0 +1386 @@
++    const Delta::Run *runs;
+@@ -1361 +1394 @@
+-        : rows(rows), plans(plans), cap(cap), routes(routes), head{heads, delta.sparse ? delta.scratch.get() : nullptr}, links(delta.links.get()) {
++        : rows(rows), plans(plans), cap(cap), routes(routes), head{heads, delta.sparse ? delta.scratch.get() : nullptr}, links(delta.links.get()), runs(delta.runs.get()) {
+@@ -2267,0 +2301,93 @@
++    // With a single vertex label, degree skew is mostly determined
++    // by edge type. Choose the narrowest visible typed list at each
++    // prefix rather than expanding a hub in a fixed plan order.
++    uint degree(uint v, uint slot) const {
++        auto n = rows.neighbors(v, slot).size();
++        const auto edge = rows.runs->edge[slot];
++        for (uint p = head[v]; p != none; p = runs[p].next)
++            if (links[p].edge == edge)
++                n += runs[p].count;
++        return n;
++    }
++    bool adjacent(uint u, uint v, uint slot) const {
++        if (rows.neighbors(u, slot).size() > rows.neighbors(v, slot).size())
++            std::swap(u, v);
++        return has(u, v, rows.runs->edge[slot], 0);
++    }
++    void typedDfs(uint32_t bound) {
++        const auto &types = *rows.runs;
++        uint best = none, pivot = 0, role = 0, slot = 0;
++        for (uint mask = bound; mask; mask &= mask - 1) {
++            uint i = std::countr_zero(mask);
++            const auto &a = types.roles[i];
++            for (uint todo = a.adjacent & ~bound; todo; todo &= todo - 1) {
++                const uint j = std::countr_zero(todo);
++                const auto n = degree(path[i], a.slot[j]);
++                if (!n)
++                    return;
++                if (n < best) {
++                    best = n;
++                    pivot = i;
++                    role = j;
++                    slot = a.slot[j];
++                }
++            }
++        }
++        const uint u = path[pivot];
++        const auto &r = types.roles[role];
++        const auto other = r.adjacent & bound & ~(1u << pivot);
++        const auto next = bound | (1u << role);
++        if (next == types.all && !other) {
++            for (uint mask = bound & ~(1u << pivot); mask; mask &= mask - 1)
++                best -= adjacent(u, path[std::countr_zero(mask)], slot);
++            total += std::min<size_t>(cap - total, best);
++            return;
++        }
++        auto visit = [&](uint v) {
++            if (!fits(v, r.need))
++                return;
++            for (uint mask = bound; mask; mask &= mask - 1)
++                if (path[std::countr_zero(mask)] == v)
++                    return;
++            for (uint mask = other; mask; mask &= mask - 1) {
++                const auto j = std::countr_zero(mask);
++                if (!adjacent(path[j], v, r.slot[j]))
++                    return;
++            }
++            if (next == types.all)
++                ++total;
++            else {
++                path[role] = v;
++                typedDfs(next);
++            }
++        };
++        for (uint v : rows.neighbors(u, slot)) {
++            visit(v);
++            if (total >= cap)
++                return;
++        }
++        for (uint p = head[u]; p != none;) {
++            if (links[p].edge == types.edge[slot]) {
++                visit(links[p].to);
++                if (total >= cap)
++                    return;
++                p = links[p].next;
++            } else
++                p = runs[p].next;
++        }
++    }
++    size_t typedSearch(const InsertUnit &e) {
++        total = 0;
++        const auto &types = *rows.runs;
++        for (auto [a, b] : types.anchors) {
++            if (types.edge[types.roles[a].slot[b]] != e.label)
++                continue;
++            for (int flip = 0; flip < 2 && total < cap; ++flip) {
++                path[a] = flip ? e.id2 : e.id1;
++                path[b] = flip ? e.id1 : e.id2;
++                if (fits(path[a], types.roles[a].need) && fits(path[b], types.roles[b].need))
++                    typedDfs((1u << a) | (1u << b));
++            }
++        }
++        return total;
++    }
+@@ -2268,0 +2395,2 @@
++        if (runs)
++            return typedSearch(edge);
+@@ -2475,0 +2604,5 @@
++        if (rows.runs && types.vl == 1) {
++            delta.runs.reset(new Delta::Run[2 * selected.size()]);
++            for (const auto &order : orders)
++                types.anchors.emplace_back(order[0], order[1]);
++        }
+@@ -2539,0 +2673,2 @@
++                if (delta.runs)
++                    delta.indexRuns(delta.scratch[v]);

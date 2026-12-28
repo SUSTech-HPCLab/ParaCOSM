@@ -1,0 +1,25 @@
+#!/bin/bash
+set -eu
+ulimit -c 0
+b=$1
+mkdir -p exp/tests-$b
+export PYTHONPATH=$PWD/ParaCOSM/CSM/scripts OMP_WAIT_POLICY=PASSIVE
+cpus=$(for n in 0 1 2 3;do seq $((n*48+32)) 2 $((n*48+46));done|paste -sd,)
+run() {
+    local script=$1 tag=$2
+    shift 2
+    if taskset -c "$cpus" timeout 240 python3 "$script" "./$b" "$@" >"exp/tests-$b/$tag.log" 2>&1; then
+        echo "$tag OK"
+    else
+        echo "$tag FAIL"
+    fi
+}
+for v in 0 1;do
+    if ((v));then export PCSM_SAFE_VERIFY=1;else unset PCSM_SAFE_VERIFY;fi
+    run check_projection.py projection-$v
+done
+export PCSM_SAFE_VERIFY=1
+for f in "$PYTHONPATH"/check_*.py;do
+    run "$f" "$(basename "$f" .py)"
+done
+run "$PYTHONPATH"/check_recursive.py recursive-numa --numa

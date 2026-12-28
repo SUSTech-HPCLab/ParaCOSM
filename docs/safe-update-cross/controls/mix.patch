@@ -1,0 +1,59 @@
+--- roles.cpp
++++ mix.cpp
+@@ -212,5 +211,0 @@
+-    // For a large label product only a small fraction of the rows
+-    // receive probes. Index hubs, borrowing short lists from the graph.
+-    // Writers must wait until all borrowed rows have been released.
+-    const bool borrow;
+-    static constexpr size_t hub = 256;
+@@ -224,2 +219 @@
+-          runs(typed), skipOther((typed || projection) && !std::getenv("PCSM_SAFE_VERIFY")),
+-          borrow(typed && skipOther && typed->vl > 1) {
++          runs(typed), skipOther((typed || projection) && !std::getenv("PCSM_SAFE_VERIFY")) {
+@@ -250 +244 @@
+-                    if (!skipOther || (usedSource(v) && (!borrow || g.GetDegree(v) >= hub)))
++                    if (!skipOther || usedSource(v))
+@@ -282 +276 @@
+-        if ((runs && !borrow) || (!mutable_rows && by_label && !edge_labels && query.NumEdges() > query.NumVertices()))
++        if (runs || (!mutable_rows && by_label && !edge_labels && query.NumEdges() > query.NumVertices()))
+@@ -305 +299 @@
+-        if (masks) masks[v] = mask;
++        masks[v] = mask;
+@@ -328,2 +321,0 @@
+-            if (borrow && ids.size() < hub)
+-                continue;
+@@ -1400 +1391,0 @@
+-    const Graph *const raw;
+@@ -1408 +1399 @@
+-        : runs(r.runs), raw(r.borrow ? &r.data : nullptr), labels(r.labels.data()), stride(r.stride), offsets(r.offsets.get()), targets(r.targets.get()),
++        : runs(r.runs), labels(r.labels.data()), stride(r.stride), offsets(r.offsets.get()), targets(r.targets.get()),
+@@ -1422,2 +1412,0 @@
+-        if (raw && raw->GetDegree(v) < Rows::hub)
+-            return raw->GetNeighbors(v);
+@@ -1427,5 +1416 @@
+-    uint edgeLabel(uint v, const uint *ptr) const {
+-        if (raw && raw->GetDegree(v) < Rows::hub)
+-            return raw->GetNeighborLabels(v)[ptr - raw->GetNeighbors(v).data()];
+-        return edge_labels ? edge_labels[ptr - targets] : 0;
+-    }
++    uint edgeLabel(const uint *ptr) const { return edge_labels ? edge_labels[ptr - targets] : 0; }
+@@ -1544 +1529 @@
+-                    return rows.edgeLabel(u, &w) == l;
++                    return rows.edgeLabel(&w) == l;
+@@ -1548 +1533 @@
+-                return rows.edgeLabel(u, &*it) == l;
++                return rows.edgeLabel(&*it) == l;
+@@ -1987,2 +1972,2 @@
+-            if (Simple || (((rows.grouped() && !rows.raw) || rows.labels[v] == step.label) &&
+-                rows.edgeLabel(path[pivot.parent], &v) == pivot.edge))
++            if (Simple || (rows.edgeLabel(&v) == pivot.edge &&
++                (rows.grouped() || rows.labels[v] == step.label)))
+@@ -2496 +2481 @@
+-                if (rows.runs && rows.masks && (!fits(path[0], plan[0].need) || !fits(path[1], plan[1].need)))
++                if (rows.runs && (!fits(path[0], plan[0].need) || !fits(path[1], plan[1].need)))
+@@ -2749 +2734 @@
+-                    if (rows.runs && rows.masks) {
++                    if (rows.runs) {
+@@ -3061 +3046 @@
+-                if (rows.borrow || nextBlock.load(std::memory_order_relaxed) >= rows.blocks.size())
++                if (nextBlock.load(std::memory_order_relaxed) >= rows.blocks.size())
