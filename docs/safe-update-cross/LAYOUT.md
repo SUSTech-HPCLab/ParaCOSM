@@ -26,3 +26,22 @@
 [差分及边界检查](buffer_tests.txt)与 [46 次逐更新比较](buffer_traces.csv)分别覆盖合成图和两个目标数据集。额外构造的楔形查询覆盖标签 1、65、129 映射到相同的位，保留数 0、1、31、32、33、127，带空洞的顶点编号与反向重复。每个可见前缀与独立的两侧度数乘积对照。新代码所在翻译单元启用了 ASan 与 UBSan。实际数据中，23 个简单文件的完整流和每个文件前 4,096 条的逐条摘要都相同。
 
 在 [复现脚本](run.sh) 的 setup 后，使用 `bash docs/safe-update-cross/run.sh layout` 再运行 `bash docs/safe-update-cross/run.sh confirm`，各阶段串行执行。诊断用的 [时钟插桩](instrument.py) 和 [汇总脚本](phase_report.py) 也放在这里。
+
+## 16 和 32 线程的无插桩补测
+
+[160 次原始记录](confirm.csv) · [配对汇总](confirm_summary.csv)。152 次在 6 秒内完成，双边结果均一致。下表仅含简单连通输入。对照是冻结的主候选 bd38f98，补测版为 buffer。每档各执行一次。
+
+| 数据 | 线程 | 完成配对 / 文件 | 初始化均值 ms | 搜索均值 ms | 总耗时比 | 补测版更快 |
+|---|---:|---:|---:|---:|---:|---:|
+| LiveJournal | 16 | 18/20 | 90.5 → 71.9 | 690.0 → 756.0 | 0.946× | 15/18 |
+| LiveJournal | 32 | 18/20 | 67.3 → 50.2 | 425.9 → 437.2 | 1.013× | 15/18 |
+| Orkut-R | 16 | 18/18 | 119.3 → 89.1 | 37.5 → 39.6 | 1.191× | 17/18 |
+| Orkut-R | 32 | 18/18 | 74.7 → 58.2 | 31.2 → 32.8 | 1.136× | 18/18 |
+
+Orkut-R 的收益来自只读邻接初始化，搜索均值略有回退。另两个合并重边的文件在 32 线程也都更快。LiveJournal 虽然也降低了初始化时间，9v Q_27 的 16 线程增量耗时却增加了 893 ms，足以改变合计方向。两种图的结果支持单独保留补测实现，暂不统一替换主版本。可在 setup 后的工作目录执行以下命令获得独立 CLI，不修改源码仓库。
+
+```bash
+cd "$WORK"
+./layout/run build
+./buffer-cli -a parallel_graphflow -m safe_parallel -t 32 -d data.graph -u insertion.graph -q Q_FILE --auto-tuning 0 --report-initial 0 --print-prep 0
+```
