@@ -26,7 +26,7 @@ add_compile_options(
     -g
     -O3
     -Wall
-    -Wno-unused-command-line-argument
+    $<$<CXX_COMPILER_ID:Clang,AppleClang,IntelLLVM>:-Wno-unused-command-line-argument>
 )
 
 # -----------------------------
@@ -180,28 +180,11 @@ target_link_libraries(parallel_newsp PRIVATE
 target_link_options(parallel_newsp PRIVATE "-Wl,-rpath,${INTEL_OPENMP_LIB_DIR}")
 
 
-### -----------------------------
-### 11. Output directories (unify top-level outputs)
-### -----------------------------
-set(MAIN_OUTPUT_DIR ${CMAKE_BINARY_DIR}/bin)
-
-set_target_properties(csm PROPERTIES
-    RUNTIME_OUTPUT_DIRECTORY ${MAIN_OUTPUT_DIR}
+set_target_properties(csm parallel_calig calig parallel_newsp PROPERTIES
+    RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/bin
 )
 
-set_target_properties(parallel_calig PROPERTIES
-    RUNTIME_OUTPUT_DIRECTORY ${MAIN_OUTPUT_DIR}
-)
-
-set_target_properties(calig PROPERTIES
-    RUNTIME_OUTPUT_DIRECTORY ${MAIN_OUTPUT_DIR}
-)
-
-set_target_properties(parallel_newsp PROPERTIES
-    RUNTIME_OUTPUT_DIRECTORY ${MAIN_OUTPUT_DIR}
-)
-
-
-### -----------------------------
-### 12. (Removed: Parallel_NewSP ExternalProject — now built directly as parallel_newsp target above)
-### -----------------------------
+include(CTest)
+if(BUILD_TESTING)
+    include(tests/SafeUpdateTests.cmake)
+endif()

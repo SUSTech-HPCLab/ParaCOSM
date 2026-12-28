@@ -1,11 +1,19 @@
-.log
+# Local builds, logs and caches
+build/
+cmake-build-*/
+*.o
+*.log
+__pycache__/
+*.py[cod]
 Test_Learn_Experiment/
-.o
-build
+
+# Editor and operating system files
+.DS_Store
 .DS_store
 .vscode/
 
-.zip
+# Datasets and archives
+*.graph
 *.zip
 *.tar.gz
 *.tar.bz2
@@ -15,5 +23,3 @@ build
 *.tar.lzo
 *.tar.lzma
 *.gz
-# data/*
-*.graph

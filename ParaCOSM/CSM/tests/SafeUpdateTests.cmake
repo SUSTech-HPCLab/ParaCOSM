@@ -1,0 +1,38 @@
+add_executable(safe_update_invariants tests/safe_update_invariants.cpp)
+target_link_libraries(safe_update_invariants PRIVATE tbb pthread OpenMP::OpenMP_CXX)
+add_test(NAME safe_update.invariants COMMAND safe_update_invariants)
+set_tests_properties(safe_update.invariants PROPERTIES LABELS safe_update TIMEOUT 30)
+
+find_package(Python3 QUIET COMPONENTS Interpreter)
+if(NOT Python3_Interpreter_FOUND)
+    message(WARNING "Python 3 unavailable. Only Safe Update C++ tests are registered.")
+    return()
+endif()
+
+# The Python oracles invoke the built CLI on temporary graphs. Keep their
+# source paths stable for older experiment scripts and run serially because
+# individual checks already launch OpenMP teams and test CPU affinity.
+function(add_safe_update_test name script)
+    add_test(NAME safe_update.${name}
+        COMMAND "${Python3_EXECUTABLE}" -B "${CMAKE_CURRENT_SOURCE_DIR}/scripts/check_${script}.py"
+                "$<TARGET_FILE:csm>" ${ARGN})
+    set_tests_properties(safe_update.${name} PROPERTIES
+        LABELS safe_update RUN_SERIAL TRUE TIMEOUT 300
+        ENVIRONMENT "OMP_WAIT_POLICY=PASSIVE;PCSM_SAFE_VERIFY=1;PYTHONOPTIMIZE=0")
+endfunction()
+
+foreach(test IN ITEMS batch_labels safe_parallel safe_updates safe_init partitions
+        parallel_write replay adaptive projection factors leaf_runs locality
+        multicycle suffix split recursive)
+    add_safe_update_test(${test} ${test})
+endforeach()
+
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+    add_safe_update_test(leaf_index leaf_index)
+    add_safe_update_test(recursive_numa recursive --numa)
+    set_tests_properties(safe_update.recursive_numa PROPERTIES SKIP_REGULAR_EXPRESSION "SKIP ")
+endif()
+
+add_custom_target(check-safe-update
+    COMMAND "${CMAKE_CTEST_COMMAND}" -C "$<CONFIG>" -L "^safe_update$" --output-on-failure
+    DEPENDS csm safe_update_invariants USES_TERMINAL VERBATIM)
