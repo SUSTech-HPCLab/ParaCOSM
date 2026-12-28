@@ -1011,12 +1011,12 @@ void Parallel_Graphflow::Parallel_FindMatches(uint order_index, uint depth, std:
         
             // find u_min
             const auto& q_nbrs2 = query_.GetNeighbors(u2);
-            // const auto& q_nbr_labels2 = query_.GetNeighborLabels(u2);
+            const auto& q_nbr_labels2 = query_.GetNeighborLabels(u2);
 
             for (uint i2 = 0u; i2 < q_nbrs2.size(); i2++)
             {
                 const uint u_other2 = q_nbrs2[i2];
-                const uint u_other_label2 = q_nbr_labels[i2];
+                const uint u_other_label2 = q_nbr_labels2[i2];
         
                 if (m[u_other2] == UNMATCHED) continue;
         
@@ -1218,12 +1218,12 @@ void Parallel_Graphflow::Parallel_FindMatches2(uint order_index, uint depth, std
         
             // find u_min
             const auto& q_nbrs2 = query_.GetNeighbors(u2);
-            // const auto& q_nbr_labels2 = query_.GetNeighborLabels(u2);
+            const auto& q_nbr_labels2 = query_.GetNeighborLabels(u2);
 
             for (uint i2 = 0u; i2 < q_nbrs2.size(); i2++)
             {
                 const uint u_other2 = q_nbrs2[i2];
-                const uint u_other_label2 = q_nbr_labels[i2];
+                const uint u_other_label2 = q_nbr_labels2[i2];
         
                 if (m[u_other2] == UNMATCHED) continue;
         
@@ -2040,12 +2040,12 @@ void Parallel_Graphflow::Process_vertex_queue(uint order_index, uint depth, std:
         
             // find u_min
             const auto& q_nbrs2 = query_.GetNeighbors(u2);
-            // const auto& q_nbr_labels2 = query_.GetNeighborLabels(u2);
+            const auto& q_nbr_labels2 = query_.GetNeighborLabels(u2);
 
             for (uint i2 = 0u; i2 < q_nbrs2.size(); i2++)
             {
                 const uint u_other2 = q_nbrs2[i2];
-                const uint u_other_label2 = q_nbr_labels[i2];
+                const uint u_other_label2 = q_nbr_labels2[i2];
         
                 if (m[u_other2] == UNMATCHED) continue;
         
@@ -2203,12 +2203,12 @@ bool Parallel_Graphflow::ProcessNeighbor_queue(
 
   // find u_min
   const auto& q_nbrs2 = query_.GetNeighbors(u2);
-  // const auto& q_nbr_labels2 = query_.GetNeighborLabels(u2);
+  const auto& q_nbr_labels2 = query_.GetNeighborLabels(u2);
 
   for (uint i2 = 0u; i2 < q_nbrs2.size(); i2++)
   {
       const uint u_other2 = q_nbrs2[i2];
-      const uint u_other_label2 = q_nbr_labels[i2];
+      const uint u_other_label2 = q_nbr_labels2[i2];
 
       if (m[u_other2] == UNMATCHED) continue;
 

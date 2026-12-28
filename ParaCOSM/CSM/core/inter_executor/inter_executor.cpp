@@ -1,3 +1,4 @@
+#include <algorithm>
 #include <vector>
 #include <atomic>
 #include <iostream>
@@ -317,8 +318,9 @@ void InterExecutor::BatchUpdates_OpenMP(
                 unsafe_updates++;
             }
         } else {
-            sliding_window_base += window_size;
-            num_e_updates += window_size;
+            const auto consumed = std::min<size_t>(window_size, update_size - sliding_window_base);
+            sliding_window_base += consumed;
+            num_e_updates += consumed;
         }
 
         // if ((update_size - sliding_window_base) % (update_size / 10) < (window_size - 1)) {
@@ -788,8 +790,9 @@ void InterExecutor::ProcessBatchUpdates(
             }
         } else {
             // All updates in this window are safe
-            sliding_window_base += window_size;
-            num_e_updates += window_size;
+            const auto consumed = std::min<size_t>(window_size, update_size - sliding_window_base);
+            sliding_window_base += consumed;
+            num_e_updates += consumed;
         }
     }
 }
