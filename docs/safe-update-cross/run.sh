@@ -121,6 +121,7 @@ analyze)
     python3 uncertainty.py
     python3 extensions.py
     if [[ -f synced.csv ]];then python3 balance_report.py;python3 worker_figure.py;fi
+    if [[ -f scale.csv ]];then python3 scaling.py;fi
     python3 tables.py
     python3 regressions.py
     if [[ -f tune.csv ]];then python3 tuning_report.py;fi
