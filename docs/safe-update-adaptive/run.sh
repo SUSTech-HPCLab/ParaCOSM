@@ -44,6 +44,7 @@ case "$stage" in
         ./follow margin
         ./follow dispatch
         ./recalibrate build
+        sha256sum -c "$here/adaptive-sources.sha256"
         ./recalibrate flags
         ./recalibrate broad
         ./recalibrate narrow

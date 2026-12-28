@@ -53,7 +53,7 @@ python3 docs/safe-update-adaptive/report.py --out /tmp/pcsm-adaptive-report
 
 ## 后续验证
 
-[follow](follow) 与 [recalibrate](recalibrate) 只生成实验用的对照翻译单元，不改变主实验程序。额外控制比较从已冻结的 switch.cpp 生成。编译出的二进制仍链接同一个驱动与通用对象。各实验都和同一轮、同一通道的 switchf 对照，不能拿另一轮的耗时相除。判定异常的试验组有意选取首轮表现不佳的文件，受选择偏差和均值回归影响。编译部分变体时使用了备用核心。
+[follow](follow) 与 [recalibrate](recalibrate) 只生成实验用的对照翻译单元，不改变主实验程序。额外控制比较从已冻结的 switch.cpp 生成。编译出的二进制仍链接同一个驱动与通用对象。15 个基线、冻结和对照翻译单元可用[源码摘要](adaptive-sources.sha256)核对。各实验都和同一轮、同一通道的 switchf 对照，不能拿另一轮的耗时相除。判定异常的试验组有意选取首轮表现不佳的文件，受选择偏差和均值回归影响。编译部分变体时使用了备用核心。
 
 按上述顺序执行 adverse 与 extras，然后运行 report。已有 CSV 时仅需执行本页的 Python 报告命令。[follow_report.py](follow_report.py) 会校验各组的输入集合、线程、时限、重复、通道、二进制摘要和已完成的答案。诊断脚本的主比较表 [follow_summary.csv](follow_summary.csv) 以 switchf 为基准，ratio 为 switchf 时间除以对照时间，大于 1 表示对照更快。每组仅看有相关更新的文件。对照表 [policies.csv](policies.csv) 则提供 control_ms / adaptive_ms 和 control_search / adaptive_search，大于 1 表示自适应更快。两表保留两侧原始合计，不能混用比值方向。
 
