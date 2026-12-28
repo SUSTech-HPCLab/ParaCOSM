@@ -105,7 +105,7 @@ void largePages(uint *data, size_t n) {
 // data labels. It can never satisfy a query vertex.
 struct Projection {
     Graph pattern;
-    std::vector<uint> codes;
+    std::unique_ptr<uint[]> codes;
     uint width = 0;
     Projection(const Graph &g, const Graph &q, bool labelled, size_t threads) {
         if (labelled || g.NumELabels() > 1 || q.NumELabels() > 1 ||
@@ -128,9 +128,11 @@ struct Projection {
         for (auto &l : map)
             if (l == NOT_EXIST)
                 l = n;
-        codes.resize(g.NumVertices());
+        // Parallel first touch. Every element is assigned in the projection.
+        codes.reset(new uint[g.NumVertices()]);
+        largePages(codes.get(), g.NumVertices());
 #pragma omp parallel for schedule(static) num_threads(threads)
-        for (size_t v = 0; v < codes.size(); ++v)
+        for (size_t v = 0; v < g.NumVertices(); ++v)
             codes[v] = g.vlabels_[v] == NOT_EXIST ? n : map[g.vlabels_[v]];
     }
 };
@@ -150,7 +152,33 @@ struct EdgeRuns {
     std::array<Role, 32> roles{};
     std::array<uint, 32> conflict{}, siblings{};
     std::array<uint, 17> edge{};
-    uint32_t all = 0;
+    // A collision can only cause an extra exact type lookup.
+    std::array<uint64_t, 256> allowed{};
+    uint32_t all = 0, changing = 0, internal = 0;
+    struct BoundStep {
+        uint role, parents, exclude;
+        bool last;
+    };
+    // The first two roles are the anchor. The rest of the joined
+    // order can be executed without rescanning the entire frontier.
+    std::vector<std::vector<BoundStep>> compiled;
+    void compile(const std::vector<std::vector<uint>> &orders, uint64_t inputTypes) {
+        for (uint c = 1; c <= maxWidth; ++c)
+            if (inputTypes & (uint64_t{1} << (edge[c] & 63)))
+                changing |= 1u << c;
+        compiled.reserve(orders.size());
+        for (const auto &order : orders) {
+            auto &steps = compiled.emplace_back();
+            steps.reserve(order.size() - 2);
+            uint bound = (1u << order[0]) | (1u << order[1]);
+            for (size_t i = 2; i < order.size(); ++i) {
+                const auto role = order[i];
+                steps.push_back({role, roles[role].adjacent & bound,
+                                 conflict[role] & bound, i + 1 == order.size()});
+                bound |= 1u << role;
+            }
+        }
+    }
     std::vector<std::pair<uint, uint>> anchors;
     EdgeRuns(const Graph &g, const Graph &q, bool labelled) {
         if (!labelled && g.NumELabels() <= 1 && q.NumELabels() <= 1)
@@ -169,6 +197,7 @@ struct EdgeRuns {
                     maxWidth = 0;
                     return;
                 }
+                allowed[x] |= uint64_t{1} << (edges[i] & 63);
                 auto &c = table[(edges[i] * vl + x) * vl + y];
                 if (!c) {
                     if (width[x] >= 16) {
@@ -179,6 +208,8 @@ struct EdgeRuns {
                     maxWidth = std::max(maxWidth, width[x]);
                 }
                 if (vl == 1) {
+                    if (ids.size() > 1)
+                        internal |= 1u << v;
                     all |= 1u << v;
                     roles[v].adjacent |= 1u << ids[i];
                     roles[v].slot[ids[i]] = c;
@@ -200,13 +231,15 @@ struct EdgeRuns {
 // reads an immutable copy, independent of physical adjacency writeback.
 struct Rows {
     const Graph &data;
-    const std::vector<uint> &labels;
+    const std::span<const uint> labels;
     const size_t stride, vertices;
     const bool by_label;
     std::unique_ptr<uint[]> offsets;
     std::unique_ptr<uint[]> edge_labels;
     std::unique_ptr<uint[]> targets;
     std::unique_ptr<uint32_t[]> masks;
+    // Borrowed from Support during the initial parallel packing pass.
+    uint *summary = nullptr;
 
     const EdgeRuns *const runs;
     const bool skipOther;
@@ -214,7 +247,7 @@ struct Rows {
     std::vector<size_t> blocks;
     explicit Rows(const Graph &g, const Graph &query, bool mutable_rows, size_t threads, bool labelled_updates,
                   const Projection *projection = nullptr, const EdgeRuns *typed = nullptr)
-        : data(g), labels(projection ? projection->codes : g.vlabels_),
+        : data(g), labels(projection ? projection->codes.get() : g.vlabels_.data(), g.NumVertices()),
           stride(typed ? typed->maxWidth + 2 : projection ? projection->width + 1 :
                  g.NumVLabels() <= 16 ? g.NumVLabels() + 1 : 2),
           vertices(g.NumVertices()), by_label(projection || g.NumVLabels() <= 16), offsets(new uint[stride * vertices]),
@@ -286,9 +319,34 @@ struct Rows {
         auto off = offsets.get() + stride * v;
         const auto &edges = data.GetNeighborLabels(v);
         std::array<uint, 17> freq{}, pos{};
-        auto bucket = [&](size_t j) { return runs->code(labels[v], labels[ids[j]], edges[j]); };
-        for (size_t j = 0; j < ids.size(); ++j)
-            ++freq[bucket(j)];
+        const auto x = labels[v];
+        // Holes in the vertex numbering have no incident edges.
+        const uint64_t filter = x < runs->vl ? runs->allowed[x] : 0;
+        const bool stage = skipOther && runs->vl > 1;
+        auto bucket = [&](size_t j) {
+            if (stage && !(filter & (uint64_t{1} << (edges[j] & 63))))
+                return 0u;
+            return runs->code(x, labels[ids[j]], edges[j]);
+        };
+        // Most rows keep very few typed neighbours. Stage only those
+        // hits, retaining order. Overflow takes the ordinary second pass.
+        struct Hit { uint to, edge, group; };
+        std::array<Hit, 32> hits;
+        size_t kept = 0;
+        if (stage) {
+            for (size_t j = 0; j < ids.size(); ++j) {
+                const uint b = bucket(j);
+                if (!b)
+                    continue;
+                ++freq[b];
+                if (kept < hits.size())
+                    hits[kept] = {ids[j], edges[j], b};
+                ++kept;
+            }
+        } else {
+            for (size_t j = 0; j < ids.size(); ++j)
+                ++freq[bucket(j)];
+        }
         if (skipOther)
             freq[0] = 0;
         uint32_t mask = 0;
@@ -299,6 +357,14 @@ struct Rows {
                 mask |= (uint32_t(freq[i] > 0) | (uint32_t(freq[i] > 1) << 16)) << (i - 1);
         }
         masks[v] = mask;
+        if (stage && kept <= hits.size()) {
+            for (size_t j = 0; j < kept; ++j) {
+                const auto p = pos[hits[j].group]++;
+                targets[p] = hits[j].to;
+                edge_labels[p] = hits[j].edge;
+            }
+            return;
+        }
         for (size_t j = 0; j < ids.size(); ++j) {
             const auto b = bucket(j);
             if (!b && skipOther)
@@ -312,8 +378,13 @@ struct Rows {
         size_t pos = blocks[k];
         for (size_t v = k * span; v < std::min(vertices, (k + 1) * span); ++v) {
 #if defined(__GNUC__) || defined(__clang__)
-            if (v + 16 < std::min(vertices, (k + 1) * span))
-                __builtin_prefetch(adj[v + 16].data());
+            if (v + 16 < std::min(vertices, (k + 1) * span)) {
+                if (runs && skipOther) {
+                    if (usedSource(v + 16))
+                        __builtin_prefetch(data.GetNeighborLabels(v + 16).data());
+                } else
+                    __builtin_prefetch(adj[v + 16].data());
+            }
 #endif
             if (skipOther && !usedSource(v)) {
                 if (masks)
@@ -357,12 +428,12 @@ struct Rows {
             off[i] = freq[i - 1] + off[i - 1];
             pos[i - 1] = off[i - 1];
         }
-        if (masks) {
+        if (masks || summary) {
             // A single mask summarizes both occurrence thresholds.
             uint32_t mask = 0;
             for (uint i = 0; i + 1 < stride; ++i)
                 mask |= (uint32_t(freq[i] > 0) | (uint32_t(freq[i] > 1) << 16)) << i;
-            masks[v] = mask;
+            (summary ? summary : masks.get())[v] = mask;
         }
         if (!edge_labels) {
             for (uint w : ids)
@@ -394,7 +465,7 @@ struct Rows {
 
 struct Required { uint parent, edge; };
 struct Step {
-    uint label;
+    uint label, role;
     std::vector<Required> back;
     std::vector<uint> same;
     size_t factor_at = 0;
@@ -494,7 +565,7 @@ std::vector<Plan> makePlans(const Graph &query, const std::vector<std::vector<ui
     for (const auto &order : orders) {
         Plan p;
         for (uint u : order) {
-            Step step{query.GetVertexLabel(u), {}, {}};
+            Step step{query.GetVertexLabel(u), 1u << u, {}, {}};
             const auto &ns = query.GetNeighbors(u);
             for (uint i = 0; i < p.size(); ++i) {
                 if (step.label == p[i].label)
@@ -761,7 +832,7 @@ struct Delta {
 
     std::vector<unsigned> nodes;
     template<class Index>
-    void build(const std::vector<InsertUnit> &stream, const std::vector<uint> &labels, size_t threads,
+    void build(const std::vector<InsertUnit> &stream, std::span<const uint> labels, size_t threads,
                std::vector<uint> &selected, Rows &rows, const std::vector<std::vector<uint>> &adj, Index &index) {
         // A small subset of workers scans the filtered edges in input order.
         // Each owns disjoint blocks of rows. Test duplicates at the smaller
@@ -1514,14 +1585,126 @@ struct alignas(64) Trial {
     // the influence of one preemption, and close calls retain the
     // original order. A slow observer cannot block another worker.
     static constexpr unsigned samples = 128;
+
+    // For paired trials we compare both kernels on exactly the
+    // same prefix. A pair has one owner, and only one count is credited.
+    static constexpr unsigned pairs = 64;
+    std::atomic<bool> mismatch{false};
+    std::atomic<uint> fallback{0};
+
+    template<class Run>
+    void paired(size_t &total, size_t cap, Run run) {
+        constexpr auto relaxed = std::memory_order_relaxed;
+        const auto saved = total;
+        auto useChosen = [&](bool second) {
+            if (!run(second, false)) {
+                // A data-dependent fanout exceeded the speculative budget.
+                // All path and tally state is private. Replay heads are unchanged.
+                total = saved;
+                choice.store(0, relaxed);
+                fallback.fetch_add(1, relaxed);
+                run(false, false);
+            }
+        };
+        int pick = choice.load(relaxed);
+        if (pick >= 0)
+            return useChosen(pick != 0);
+        // Do not keep issuing tickets behind a slow training observation.
+        if (issued.load(relaxed) >= pairs)
+            return useChosen(false);
+        const uint k = issued.fetch_add(1, relaxed);
+        if (k >= pairs)
+            return useChosen(false);
+        size_t first = 0;
+        for (uint pass = 0; pass < 2; ++pass) {
+            // Alternate the first kernel to balance cold-row effects.
+            const uint side = (k ^ pass) & 1;
+            total = saved;
+            const auto begin = Clock::now();
+            const bool finished = run(side != 0, true);
+            const auto elapsed = Clock::now() - begin;
+            if (!finished) {
+                choice.store(0, relaxed);
+                fallback.fetch_add(1, relaxed);
+                if (pass)
+                    total = first;
+                else {
+                    total = saved;
+                    run(false, false);
+                }
+                return;
+            }
+            if (!pass)
+                first = total;
+            else if (first != total)
+                mismatch.store(true, relaxed);
+            if (total == cap) {
+                // A truncated tree is not representative of the full cost.
+                choice.store(0, relaxed);
+                return;
+            }
+            const auto ns = std::chrono::duration_cast<std::chrono::nanoseconds>(elapsed).count();
+            const auto cost = std::sqrt(std::clamp<int64_t>(ns, 0, 1000000));
+            sum[side].fetch_add(static_cast<uint64_t>(cost), relaxed);
+        }
+        // Only complete pairs vote. A truncated pair pins the default
+        // and keeps this counter below the publication threshold.
+        if (done.fetch_add(1, std::memory_order_acq_rel) + 1 == pairs)
+            choice.store(sum[1].load(relaxed) * 11 < sum[0].load(relaxed) * 10, relaxed);
+    }
+};
+
+// Necessary support over the base graph plus all classified insertions.
+// A role bit is a negative filter only. Positive candidates still use
+// the exact immutable rows and the currently replayed heads.
+struct Support {
+    uint byLabel[16]{}, need[32]{};
+    std::unique_ptr<uint[]> roles;
+
+    void prepare(const Graph &query, size_t vertices) {
+        for (uint i = 0; i < query.NumVertices(); ++i)
+            if (query.vlabels_[i] >= 16)
+                return;
+        roles.reset(new uint[vertices]);
+        for (uint i = 0; i < query.NumVertices(); ++i) {
+            byLabel[query.vlabels_[i]] |= 1u << i;
+            for (uint j : query.GetNeighbors(i)) {
+                auto bit = 1u << query.vlabels_[j];
+                need[i] |= bit | ((need[i] & bit) << 16);
+            }
+        }
+    }
+    void finish(uint v, const Rows &rows, const Delta &delta) const {
+        // Sparse IDs can leave holes in the vertex label array.
+        const auto label = rows.labels[v];
+        if (label >= 16) {
+            roles[v] = 0;
+            return;
+        }
+        auto have = roles[v], choices = byLabel[label];
+        for (auto p = delta.scratch[v]; p != Delta::none; p = delta.links[p].next) {
+            auto bit = 1u << delta.links[p].label;
+            have |= bit | ((have & bit) << 16);
+        }
+        for (auto m = choices; m; m &= m - 1) {
+            uint i = std::countr_zero(m);
+            if ((have & need[i]) != need[i])
+                choices ^= 1u << i;
+        }
+        roles[v] = choices;
+    }
 };
 
 struct Probe {
+    const uint *support = nullptr;
     Helpers *pool = nullptr;
     size_t home = 0;
     unsigned level = 0;
     bool borrower = false;
     size_t work = 0;
+    // Soft local work limit for the alternative during calibration.
+    // An aborted tally is discarded before crediting this anchor.
+    size_t allowance = SIZE_MAX;
     ReadRows rows;
     const std::vector<Plan> &plans;
     const size_t cap;
@@ -1890,6 +2073,10 @@ struct Probe {
         total = added > (cap - before) / factor ? cap : before + added * factor;
     }
     void extend(std::span<const Step> plan, size_t d) {
+        if (work > allowance) [[unlikely]] {
+            total = cap;
+            return;
+        }
         if (plan.back().factor_at == d && rows.grouped() && !rows.edge_labels)
             return factorLeaves(plan, d);
         const Step &step = plan[d];
@@ -2048,6 +2235,8 @@ struct Probe {
               std::span<const uint> candidates, uint first) {
         const Step &step = plan[d];
         auto try_one = [&](uint v) {
+            if (support && !(support[v] & step.role))
+                return;
             if (!Simple && step.need && rows.masks && !fits(v, step.need))
                 return;
             for (uint k : step.same)
@@ -2445,6 +2634,9 @@ struct Probe {
             if (rows.masks && (!fits(path[0], plans[index][0].need) ||
                                !fits(path[1], plans[index][1].need)))
                 continue;
+            if (support && (!(support[path[0]] & plans[index][0].role) ||
+                            !(support[path[1]] & plans[index][1].role)))
+                continue;
             tail = tails ? tails + index : nullptr;
             validSlots = 0;
             if (!alternative || alternative[index].empty()) {
@@ -2452,6 +2644,25 @@ struct Probe {
                 continue;
             }
             auto &trial = trials[index];
+            if (support) {
+                const auto started = work;
+                trial.paired(total, cap, [&](bool other, bool warmup) {
+                    // A depth has a different meaning under each order.
+                    // Invalidate the per-plan memo table on every
+                    // entry, including a retry after a partial traversal.
+                    work = started;
+                    validSlots = 0;
+                    // The alternative may visit an enormous intermediate
+                    // product. Limit speculative exploration during training.
+                    if (warmup && other)
+                        allowance = started + 65536;
+                    extend(other ? alternative[index] : plans[index], 2);
+                    const bool complete = work <= allowance;
+                    allowance = SIZE_MAX;
+                    return complete;
+                });
+                continue;
+            }
             int choice = trial.choice.load(std::memory_order_relaxed);
             if (choice >= 0) {
                 extend(choice ? alternative[index] : plans[index], 2);
@@ -2476,6 +2687,8 @@ struct Probe {
     // prefix rather than expanding a hub in a fixed plan order.
     uint degree(uint v, uint slot) const {
         auto n = rows.neighbors(v, slot).size();
+        if (!(rows.runs->changing & (1u << slot)))
+            return n;
         const auto edge = rows.runs->edge[slot];
         for (uint p = head[v]; p != none; p = runs[p].next)
             if (links[p].edge == edge)
@@ -2485,8 +2698,104 @@ struct Probe {
     bool adjacent(uint u, uint v, uint slot) const {
         if (degree(u, slot) > degree(v, slot))
             std::swap(u, v);
-        return has(u, v, rows.runs->edge[slot], 0);
+        return across(u, v, slot);
     }
+    // Only the current prefix contributes edges. If this type is absent
+    // from the insertion stream, the static interval is the whole row.
+    bool across(uint u, uint v, uint slot) const {
+        auto list = rows.neighbors(u, slot);
+        if (list.size() <= 12 ? std::find(list.begin(), list.end(), v) != list.end()
+                              : std::binary_search(list.begin(), list.end(), v))
+            return true;
+        if (rows.runs->changing & (1u << slot)) {
+            const auto edge = rows.runs->edge[slot];
+            for (uint p = head[u]; p != none;) {
+                if (links[p].edge != edge)
+                    p = runs[p].next;
+                else if (links[p].to == v)
+                    return true;
+                else
+                    p = links[p].next;
+            }
+        }
+        return false;
+    }
+
+    // Step masks are in query vertex space, as is path[] on both
+    // kernels. The chosen static order always extends a connected prefix.
+    bool ordered(const EdgeRuns::BoundStep *step, uint &budget) {
+        const auto &types = *rows.runs;
+        const uint role = step->role;
+        const auto &r = types.roles[role];
+        if (!step->parents)
+            return false;
+        auto parent = std::countr_zero(step->parents);
+        const auto otherParents = step->parents & (step->parents - 1);
+        auto width = degree(path[parent], r.slot[parent]);
+        for (uint mask = otherParents; mask; mask &= mask - 1) {
+            const auto i = std::countr_zero(mask);
+            const auto n = degree(path[i], r.slot[i]);
+            if (n < width) {
+                parent = i;
+                width = n;
+            }
+        }
+        if (!width)
+            return true;
+        const uint u = path[parent], slot = r.slot[parent];
+        const uint other = step->parents & ~(1u << parent);
+        const uint distinct = step->exclude & ~(1u << parent);
+        if (step->last && !other) {
+            for (uint bits = distinct; bits; bits &= bits - 1)
+                width -= adjacent(u, path[std::countr_zero(bits)], slot);
+            total += std::min<size_t>(cap - total, width);
+            return true;
+        }
+        // Bound enumerated candidates. The degree-only leaf costs
+        // no enumeration and is deliberately outside this budget.
+        if (width > budget)
+            return false;
+        budget -= width;
+        auto visit = [&](uint v) {
+            if (!(rows.masks[v] & (1u << role)))
+                return true;
+            for (uint bits = distinct; bits; bits &= bits - 1)
+                if (path[std::countr_zero(bits)] == v)
+                    return true;
+            for (uint bits = other; bits; bits &= bits - 1) {
+                auto i = std::countr_zero(bits);
+                if (!adjacent(path[i], v, r.slot[i]))
+                    return true;
+            }
+            if (step->last) {
+                ++total;
+                return true;
+            }
+            path[role] = v;
+            return ordered(step + 1, budget);
+        };
+        for (uint v : rows.neighbors(u, slot)) {
+            if (!visit(v))
+                return false;
+            if (total >= cap)
+                return true;
+        }
+        if (types.changing & (1u << slot)) {
+            for (uint p = head[u]; p != none;) {
+                if (links[p].edge != types.edge[slot]) {
+                    p = runs[p].next;
+                    continue;
+                }
+                if (!visit(links[p].to))
+                    return false;
+                if (total >= cap)
+                    return true;
+                p = links[p].next;
+            }
+        }
+        return true;
+    }
+
     void typedDfs(uint32_t bound, uint32_t pending) {
         const auto &types = *rows.runs;
         // Residual components can multiply when neither an edge nor
@@ -2546,6 +2855,10 @@ struct Probe {
                     total = added > (cap - before) / factor ? cap : before + added * factor;
                     return;
                 }
+                // Delay non-factorable leaves until the connected core
+                // is bound. They cannot expose another internal vertex.
+                if (siblings && (types.internal & pending))
+                    continue;
                 if (n < best) {
                     best = n;
                     pivot = i;
@@ -2559,7 +2872,7 @@ struct Probe {
         const auto other = r.adjacent & bound & ~(1u << pivot);
         const auto remaining = pending ^ (1u << role);
         if (!remaining && !other) {
-            for (uint mask = bound & ~(1u << pivot); mask; mask &= mask - 1)
+            for (uint mask = bound & types.conflict[role] & ~(1u << pivot); mask; mask &= mask - 1)
                 best -= adjacent(u, path[std::countr_zero(mask)], slot);
             total += std::min<size_t>(cap - total, best);
             return;
@@ -2567,7 +2880,7 @@ struct Probe {
         auto visit = [&](uint v) {
             if (!(rows.masks[v] & (1u << role)))
                 return;
-            for (uint mask = bound; mask; mask &= mask - 1)
+            for (uint mask = bound & types.conflict[role]; mask; mask &= mask - 1)
                 if (path[std::countr_zero(mask)] == v)
                     return;
             for (uint mask = other; mask; mask &= mask - 1) {
@@ -2587,6 +2900,8 @@ struct Probe {
             if (total >= cap)
                 return;
         }
+        if (!(types.changing & (1u << slot)))
+            return;
         for (uint p = head[u]; p != none;) {
             if (links[p].edge == types.edge[slot]) {
                 visit(links[p].to);
@@ -2600,15 +2915,24 @@ struct Probe {
     size_t typedSearch(const InsertUnit &e) {
         total = 0;
         const auto &types = *rows.runs;
-        for (auto [a, b] : types.anchors) {
+        for (size_t i = 0; i < types.anchors.size(); ++i) {
+            auto [a, b] = types.anchors[i];
             if (types.edge[types.roles[a].slot[b]] != e.label)
                 continue;
             for (int flip = 0; flip < 2 && total < cap; ++flip) {
                 path[a] = flip ? e.id2 : e.id1;
                 path[b] = flip ? e.id1 : e.id2;
                 const auto bound = (1u << a) | (1u << b);
-                if ((rows.masks[path[a]] & (1u << a)) && (rows.masks[path[b]] & (1u << b)))
+                if (!(rows.masks[path[a]] & (1u << a)) || !(rows.masks[path[b]] & (1u << b)))
+                    continue;
+                trials[i].paired(total, cap, [&](bool fixed, bool) {
+                    if (fixed) {
+                        uint budget = 8192;
+                        return ordered(types.compiled[i].data(), budget);
+                    }
                     typedDfs(bound, types.all ^ bound);
+                    return true;
+                });
             }
         }
         return total;
@@ -2833,11 +3157,20 @@ void InterExecutor::SafeUpdates(size_t& edges, size_t& changed, size_t& positive
             auto p = candidates.get() + k * batch;
             selected.insert(selected.end(), p, p + sizes[k]);
         }
-        // Leave more independently claimable prefixes on wide teams.
+        // For compact head tables, trade some extra replay for fewer
+        // seeds. Workers start from both ends to limit replay distance.
         // Prefix repair and band alignment both use this same unit.
+        const bool compact = indexed && !projection.width && rows.vertices <= (1u << 21);
+        const bool bidirectional = threads >= 24 && compact;
         const size_t grain = threads >= 24 ? 8 : 16;
 
         Delta delta(rows.vertices, selected.size());
+        Support support;
+        // Amortize a four-byte domain per vertex on long enough streams.
+        // Keep the extra array within 8 MiB and reuse existing row passes.
+        if (compact && !rows.masks && query.NumVertices() >= 8 && selected.size() >= 8192)
+            support.prepare(query, rows.vertices);
+        rows.summary = support.roles.get();
         LeafIndex index;
         if (indexed && !rows.masks && selected.size() >= 16384)
             index.prepare(plans, rows);
@@ -2849,7 +3182,7 @@ void InterExecutor::SafeUpdates(size_t& edges, size_t& changed, size_t& positive
         delta.build(stream, rows.labels, threads, selected, rows, data_graph_.neighbors_, index);
         // Bound shared storage to at most eight head arrays. Give each partition
         // several workers and keep the start aligned to the queue grain.
-        const size_t parts = std::clamp<size_t>(threads / 4, 1, 8);
+        const size_t parts = bidirectional ? 2 : std::clamp<size_t>(threads / 4, 1, 8);
         const size_t band =
             std::max<size_t>(8192, ((selected.size() + parts * grain - 1) / (parts * grain)) * grain);
         // A few small snapshots do not amortize a parallel first-touch
@@ -2898,6 +3231,8 @@ void InterExecutor::SafeUpdates(size_t& edges, size_t& changed, size_t& positive
                     __builtin_prefetch(data_graph_.elabels_[v + 32].data());
                 }
 #endif
+                if (support.roles)
+                    support.finish(v, rows, delta);
                 size_t extra = 0;
                 for (auto p = delta.scratch[v]; p != Delta::none; p = delta.links[p].next) {
                     if (rows.runs) {
@@ -2949,8 +3284,12 @@ void InterExecutor::SafeUpdates(size_t& edges, size_t& changed, size_t& positive
                     delta.seedRow(v, band);
             }
         }
-        if (delta.runs)
+        rows.summary = nullptr;
+        if (delta.runs) {
             refine(rows, delta, types, threads);
+            types.compile(orders, inputTypes);
+            trials.reset(new Trial[orders.size()]);
+        }
         std::ofstream trace;
         if (const char *name = std::getenv("PCSM_SAFE_TRACE")) {
             trace.open(name);
@@ -3081,6 +3420,7 @@ void InterExecutor::SafeUpdates(size_t& edges, size_t& changed, size_t& positive
                 worker.projected = index.copies[home].get();
             worker.pool = &domains.pools[localStealing ? home : 0];
             worker.dispatch = &dispatch;
+            worker.support = support.roles.get();
             worker.alternative = alternatives.empty() ? nullptr : alternatives.data();
             worker.trials = trials.get();
             worker.tails = tails.empty() ? nullptr : tails.data();
@@ -3114,10 +3454,9 @@ void InterExecutor::SafeUpdates(size_t& edges, size_t& changed, size_t& positive
             size_t remote = 0;
             size_t current = bands;
             size_t moves = 0;
-            // Home workers advance from the shared entry snapshot. Switch
-            // to the exit snapshot on a late steal, keeping each worker
-            // monotone within a lane and both sets of claims disjoint.
-            bool reverse = false;
+            // Adjacent worker IDs take opposite ends on compact wide teams.
+            // Both directions share one ticket and stay monotone per lane.
+            bool reverse = bidirectional && (tid & 1);
             while (!stop) {
                 const auto ticket = queues[lane].pos.fetch_add(reverse ? (uint64_t{1} << 32) : 1,
                                                                 std::memory_order_relaxed);
@@ -3320,9 +3659,17 @@ void InterExecutor::SafeUpdates(size_t& edges, size_t& changed, size_t& positive
 
         if (applied == selected.size())
             edges = stream.size();
-        size_t alternate = 0;
-        for (size_t i = 0; i < alternatives.size(); ++i)
+        size_t alternate = 0, trained = 0, pairedSamples = 0, fallbacks = 0;
+        const size_t selectors = delta.runs ? types.anchors.size() : alternatives.size();
+        for (size_t i = 0; i < selectors; ++i) {
+            if (trials[i].mismatch.load())
+                throw std::logic_error("search kernels disagree on a sampled prefix");
             alternate += trials[i].choice.load() == 1;
+            trained += trials[i].choice.load() >= 0;
+            if (support.roles || delta.runs)
+                pairedSamples += trials[i].done.load();
+            fallbacks += trials[i].fallback.load();
+        }
         const auto precision = std::cout.precision();
         std::cout << "Parallel applied=" << applied << " active="
                   << std::count_if(jobs.begin(), jobs.end(), [](auto x) { return x != 0; })
@@ -3330,6 +3677,7 @@ void InterExecutor::SafeUpdates(size_t& edges, size_t& changed, size_t& positive
                   << " max_jobs=" << *std::max_element(jobs.begin(), jobs.end())
                   << " jobs=" << std::accumulate(jobs.begin(), jobs.end(), size_t{0})
                   << " head_loads=" << std::accumulate(loads.begin(), loads.end(), size_t{0})
+                  << " trained=" << trained << " paired_samples=" << pairedSamples << " fallbacks=" << fallbacks
                   << " alternate=" << alternate << " head_slots=" << headCount << " partitions=" << bands
                   << " advances=" << std::accumulate(advances.begin(), advances.end(), size_t{0})
                   << " splits=" << helpers.splits << " shared=" << helpers.shared << " stolen=" << helpers.stolen
