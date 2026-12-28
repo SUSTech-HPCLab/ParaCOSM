@@ -44,7 +44,7 @@ export WORK="$PWD/docs/safe-update-cross"
 bash docs/safe-update-cross/run.sh analyze
 ```
 
-若已安装 Node.js，还可运行 `python3 check-view.py Cross.html` 检查页面筛选与数据处理。附加对照与命令见 [SECONDARY.md](SECONDARY.md)。
+若已安装 Node.js，还可运行 `python3 check-view.py Cross.html` 检查页面筛选与数据处理。该命令在 Node.js 中用模拟控件执行 HTML 的内嵌脚本，并与同目录的 summary.csv 比较。已发布数据包含 264 个可直接筛选的分组与线程组合，覆盖总时间、配对数、完成数和扩展比。页面没有单独的非简单图留出集选项，该项只见 CSV。附加对照与命令见 [SECONDARY.md](SECONDARY.md)。
 
 [初始化诊断](LAYOUT.md)与无插桩补测分别使用 layout 和 confirm 阶段。运行 analyze 后，extensions.py 会将补测与主表分开输出。uncertainty.py 在每个数据集内部按查询规模分层，在各层以带标签同构类为单位有放回抽样，每次抽中一类保留其中所有文件。重复 2,000 次，记录第 2.5 和第 97.5 百分位。共同完成时间比、截断时间比、完成率百分点差分别重算。若抽样缺少可配对文件，仅该次时间比留空。重采样描述查询组成的敏感程度，无法估计单次运行的硬件噪声。
 
