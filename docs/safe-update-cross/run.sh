@@ -13,9 +13,9 @@ if [[ $stage == setup ]];then
     cd "$work"
     mkdir exp
     ln -s "$data" data
-    cp "$here"/{*.cpp,*.py,*.sha256,cc,cc-fast,build-tools,linkfast,pack-all,heldout,suite,sanitize,verify-pair,cli-check} .
-    cp -r "$here"/controls .
-    chmod +x cc cc-fast build-tools linkfast pack-all heldout suite sanitize verify-pair cli-check controls/replay
+    cp "$here"/{*.cpp,*.py,*.sha256,cc,cc-fast,build-tools,linkfast,pack-all,heldout,suite,sanitize,verify-pair,cli-check,cli-more,oracle-check,check-window,legacy-fix,followup} .
+    cp -r "$here"/{controls,followup-src} .
+    chmod +x cc cc-fast build-tools linkfast pack-all heldout suite sanitize verify-pair cli-check cli-more oracle-check check-window legacy-fix followup controls/replay followup-src/run
 else
     cd "$work"
 fi
@@ -28,6 +28,10 @@ setup)
     cp "$src" base.cpp
     git -C "$repo" show bd38f9820c636f1c662b4b58260331e94b2f5604:"$src" >candidate.cpp
     git -C "$repo" show bd38f9820c636f1c662b4b58260331e94b2f5604:ParaCOSM/CSM/scripts/check_projection.py >check_projection.py
+    fixed=847a5d2b21b9636ab7003a5f2a2396ebbb14ae51
+    git -C "$repo" show "$fixed":ParaCOSM/CSM/core/inter_executor/inter_executor.cpp >ix.cpp
+    git -C "$repo" show "$fixed":ParaCOSM/CSM/matching_executor/Parallel_GraphFlow/parallel_graphflow.cpp >gf.cpp
+    git -C "$repo" show "$fixed":ParaCOSM/CSM/scripts/check_batch_labels.py >check_batch_labels.py
     cp candidate.cpp candidate-cli.cpp
     python3 legacy.py
     sha256sum -c inputs.sha256
@@ -54,8 +58,14 @@ checks)
     ./suite candidate-cli | tee exp/suite.log
     if grep -q FAIL exp/suite.log;then exit 1;fi
     ./cli-check base ref
+    ./cli-more base ref
     PCSM_SAFE_VERIFY=1 ./verify-pair candidatef
     CAP=10 python3 verifytraces.py reff candidatef 0 4 4096 0 >exp/cand-traces.log
+    python3 collect-checks.py
+    ./legacy-fix
+    python3 check_batch_labels.py ./fix-cli
+    ./oracle-check | tee exp/oracle.log
+    ./check-window | tee exp/window.log
     ./sanitize
     ;;
 pilot)
@@ -67,10 +77,15 @@ modes)
         python3 screen.py "modes$lim" legacy/batch3,legacy/safe_omp,legacy/safe_tf,candidatef AZ,LJ,LS,OK 0:1 16,32 6 "$lim" 1 >"exp/modes$lim.log"
     done
     python3 export.py modes4096 modes0 >modes.csv
+    python3 mode_report.py
     ;;
 held)
     ./heldout | tee exp/held.time
     python3 export.py first held >trials.csv
+    ;;
+repeat|long|scale) ./followup "$stage" ;;
+analyze)
+    python3 summarize.py
     ;;
 *) echo "Unknown stage $stage";exit 2 ;;
 esac

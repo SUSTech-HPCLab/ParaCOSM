@@ -1,0 +1,4 @@
+matched exp/v-candidatef-LS-7-2-0 440905 DONE ms=1140.766932 edges=2288154 changed=193468 pos=2093762 neg=0 final=18423427
+matched exp/v-candidatef-LJ-6-0-0 47567 DONE ms=3184.062547 edges=4285124 changed=24170 pos=287357488 neg=0 final=38613680
+matched exp/v-candidatef-LJ-9-0-4096 80 DONE ms=3168.316953 edges=4096 changed=26 pos=460560509 neg=0 final=38566193
+matched exp/v-candidatef-OK-7-0-0 10969 DONE ms=9172.257865 edges=7338348 changed=774 pos=191779 neg=0 final=109857704

@@ -1,0 +1,12 @@
+#!/bin/bash
+set -euo pipefail
+for t in 16 32;do
+    cpus=$(for n in $(seq 0 $((t/8-1)));do seq $((n*48+32)) 2 $((n*48+46));done|paste -sd,)
+    for b in legacy fix-cache;do
+        stem=exp/orkut-window-$b-$t
+        PCSM_SAFE_TRACE=$stem.trace OMP_PROC_BIND=true GOMP_CPU_AFFINITY="${cpus//,/ }" OMP_NUM_THREADS=$t taskset -c "$cpus" ./"$b" exp/OK.bin data/orkut/query_graphs/tree_7/Q_64 "$t" 0 60 batch3 >"$stem.txt"
+        tail -1 "$stem.txt"
+        sha256sum "$stem.trace"
+        if [[ $b == fix-cache ]];then cmp "$stem.trace" exp/oracle-OK-7-0-0.trace;fi
+    done
+done

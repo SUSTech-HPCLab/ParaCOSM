@@ -1,0 +1,20 @@
+#!/bin/bash
+set -euo pipefail
+ulimit -c 0
+case "$1" in
+build)
+    for b in defer close;do
+        patch -s -o "$b.cpp" candidate.cpp <"followup-src/$b.patch"
+    done
+    ./cc-fast defer close
+    ./linkfast close defer sparse
+    ;;
+diagnose)
+    python3 spare.py checkord candidatef,deferf,closef,sparsef LS 0:10 16 7 0 1 >exp/checkord.log
+    python3 export.py checkord >checkord.csv
+    ;;
+evaluate)
+    python3 screen.py later deferf LS 0:100 16,32 6 0 1 >exp/later.log
+    python3 export.py later >later.csv
+    ;;
+esac

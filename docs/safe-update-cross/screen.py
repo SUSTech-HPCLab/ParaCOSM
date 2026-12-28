@@ -22,6 +22,12 @@ def run(node,r,rep,name,t):
     cpus=','.join(str((node+i//16)*48+(i%16)*2) for i in range(int(t)))
     env=dict(os.environ,OMP_NUM_THREADS=t,OMP_DYNAMIC='FALSE',OMP_PROC_BIND='true',GOMP_CPU_AFFINITY=cpus.replace(',',' '))
     for k in ['OMP_WAIT_POLICY','GOMP_SPINCOUNT','PCSM_SAFE_VERIFY','PCSM_SAFE_TRACE','OMP_PLACES','OMP_THREAD_LIMIT']:env.pop(k,None)
+    # libgomp binds the process's initial thread before main. A
+    # Taskflow pool would inherit just CPU 0 of the mask. Let it use
+    # the entire taskset, still restricted to the same physical cores.
+    if mode.startswith('safe_tf'):
+        env.pop('GOMP_CPU_AFFINITY',None)
+        env['OMP_PROC_BIND']='FALSE'
     cmd=['taskset','-c',cpus,'./'+binary,'exp/'+ds+'.bin',r['path'],t,limit,seconds,mode]
     a=time.monotonic()
     try:

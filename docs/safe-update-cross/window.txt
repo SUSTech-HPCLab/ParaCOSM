@@ -1,0 +1,8 @@
+DONE ms=1896.980776 edges=7338353 changed=754 pos=170960 neg=0 final=109857704
+4ec1d36ca14bd6ad626014aa8f1b5460d9769ae16aff32289fe15e9f48b3d583  exp/orkut-window-legacy-16.trace
+DONE ms=1863.441748 edges=7338348 changed=774 pos=191779 neg=0 final=109857704
+a94abb44445cee5b8c51e03ba8e54509141fb02b39d3b645653fa046544a9e76  exp/orkut-window-fix-cache-16.trace
+DONE ms=2554.480742 edges=7338353 changed=754 pos=170960 neg=0 final=109857704
+4ec1d36ca14bd6ad626014aa8f1b5460d9769ae16aff32289fe15e9f48b3d583  exp/orkut-window-legacy-32.trace
+DONE ms=2615.36815 edges=7338348 changed=774 pos=191779 neg=0 final=109857704
+a94abb44445cee5b8c51e03ba8e54509141fb02b39d3b645653fa046544a9e76  exp/orkut-window-fix-cache-32.trace
