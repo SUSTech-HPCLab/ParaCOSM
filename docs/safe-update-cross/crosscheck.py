@@ -76,6 +76,10 @@ def run():
         verify('confirm',[k for k in eligible if k[0] in ('LJ','OK') and 10<=k[2]<14],binaries=('candidatef','bufferf'))
     if Path('later.csv').exists():
         verify('later',[k for k in eligible if k[0]=='LS'],binaries=('deferf',))
+    if Path('tune_extra.csv').exists():
+        verify('tune_extra',[k for k in eligible if k[0]=='AZ' and 10<=k[2]<30],reps=3,binaries=('candidatef','cautiousf'))
+    if Path('adverse.csv').exists():
+        verify('adverse',{key(r) for r in read('regressions.csv')},reps=3)
     print('unique answers checked',len(seen),'of',len(eligible))
     print('binary hashes',digests)
 

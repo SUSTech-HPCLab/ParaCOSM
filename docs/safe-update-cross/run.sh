@@ -14,8 +14,8 @@ if [[ $stage == setup ]];then
     mkdir exp
     ln -s "$data" data
     cp "$here"/{dashboard.html.in,*.cpp,*.py,*.sha256,cc,cc-fast,build-tools,linkfast,pack-all,heldout,suite,sanitize,verify-pair,cli-check,cli-more,check-early,oracle-check,check-window,legacy-fix,followup} .
-    cp -r "$here"/{controls,followup-src,layout} .
-    chmod +x cc cc-fast build-tools linkfast pack-all heldout suite sanitize verify-pair cli-check cli-more check-early oracle-check check-window legacy-fix followup controls/replay followup-src/run layout/run layout/sanitize-buffer
+    cp -r "$here"/{controls,followup-src,layout,planner} .
+    chmod +x cc cc-fast build-tools linkfast pack-all heldout suite sanitize verify-pair cli-check cli-more check-early oracle-check check-window legacy-fix followup controls/replay followup-src/run layout/run layout/sanitize-buffer planner/run
 else
     cd "$work"
 fi
@@ -100,12 +100,24 @@ layout)
     ./layout/run check
     ;;
 confirm) ./layout/run confirm ;;
+planner)
+    ./planner/run build
+    ./planner/run pilot
+    ;;
+extra) ./planner/run extra ;;
+adverse)
+    python3 adverse.py >exp/adverse.log
+    python3 export.py adverse >adverse.csv
+    ;;
 analyze)
     python3 crosscheck.py | tee crosscheck.txt
     python3 summarize.py
     python3 dashboard.py
     python3 uncertainty.py
     python3 extensions.py
+    python3 tables.py
+    python3 regressions.py
+    if [[ -f tune.csv ]];then python3 tuning_report.py;fi
     ;;
 *) echo "Unknown stage $stage";exit 2 ;;
 esac

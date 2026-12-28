@@ -1,0 +1,3 @@
+trials 7804 ok 6169 timeout 1635 equal where available
+unique answers checked 1738 of 1951
+binary hashes {'candidatef': 'efa4b6ff2c7c19a264834a6c17d456c94bed52832fe6f9e7b11a13f420bee744', 'reff': 'b7b8a5d0f041229de0c15353c203c0bc966b01bf11479322b376f1397121e458'}

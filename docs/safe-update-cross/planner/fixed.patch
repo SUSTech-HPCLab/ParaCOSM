@@ -1,0 +1,5 @@
+--- candidate.cpp
++++ fixed.cpp
+@@ -2773 +2773 @@
+-        if (indexed && !rows.masks && query.NumVertices() >= 6 && query.NumVertices() <= 12) {
++        if (false) {
