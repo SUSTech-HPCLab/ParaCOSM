@@ -14,8 +14,8 @@ if [[ $stage == setup ]];then
     mkdir exp
     ln -s "$data" data
     cp "$here"/{dashboard.html.in,*.cpp,*.py,*.sha256,cc,cc-fast,build-tools,linkfast,pack-all,heldout,suite,sanitize,verify-pair,cli-check,cli-more,check-early,oracle-check,check-window,legacy-fix,followup} .
-    cp -r "$here"/{controls,followup-src} .
-    chmod +x cc cc-fast build-tools linkfast pack-all heldout suite sanitize verify-pair cli-check cli-more check-early oracle-check check-window legacy-fix followup controls/replay followup-src/run
+    cp -r "$here"/{controls,followup-src,layout} .
+    chmod +x cc cc-fast build-tools linkfast pack-all heldout suite sanitize verify-pair cli-check cli-more check-early oracle-check check-window legacy-fix followup controls/replay followup-src/run layout/run layout/sanitize-buffer
 else
     cd "$work"
 fi
@@ -94,10 +94,18 @@ secondary)
     ./followup-src/run diagnose
     ;;
 later) ./followup-src/run evaluate ;;
+layout)
+    ./layout/run build
+    ./layout/run diagnose
+    ./layout/run check
+    ;;
+confirm) ./layout/run confirm ;;
 analyze)
     python3 crosscheck.py | tee crosscheck.txt
     python3 summarize.py
     python3 dashboard.py
+    python3 uncertainty.py
+    python3 extensions.py
     ;;
 *) echo "Unknown stage $stage";exit 2 ;;
 esac

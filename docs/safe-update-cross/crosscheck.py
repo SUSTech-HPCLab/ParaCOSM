@@ -72,6 +72,8 @@ def run():
     if Path('scale.csv').exists():
         raw=verify('scale',[k for k in eligible if 10<=k[2]<12 and k[0]=='LJ'],cap=60,threads=sweep,binaries=('candidatef',))
         save('scale_summary.csv',scaling(raw))
+    if Path('confirm.csv').exists():
+        verify('confirm',[k for k in eligible if k[0] in ('LJ','OK') and 10<=k[2]<14],binaries=('candidatef','bufferf'))
     if Path('later.csv').exists():
         verify('later',[k for k in eligible if k[0]=='LS'],binaries=('deferf',))
     print('unique answers checked',len(seen),'of',len(eligible))

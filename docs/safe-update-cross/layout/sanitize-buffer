@@ -1,0 +1,13 @@
+#!/bin/bash
+set -euo pipefail
+ulimit -c 0
+(
+ cd build
+ flags=$(sed -n 's/^CXX_.* = //p' CMakeFiles/csm.dir/flags.make)
+ extra='-O1 -g0 -fno-omit-frame-pointer -fsanitize=address,undefined -fno-sanitize-recover=all -no-pie'
+ g++-12 $flags $extra -c ../buffer.cpp -o buffer-instrumented.o
+ sed "s|CMakeFiles/csm.dir/core/inter_executor/safe_updates.cpp.o|buffer-instrumented.o|;s|bin/csm|../buffer-checked $extra|" CMakeFiles/csm.dir/link.txt | bash
+)
+export ASAN_OPTIONS=detect_leaks=0 OMP_WAIT_POLICY=PASSIVE
+export PYTHONPATH=$PWD/ParaCOSM/CSM/scripts
+python3 check_projection.py ./buffer-checked

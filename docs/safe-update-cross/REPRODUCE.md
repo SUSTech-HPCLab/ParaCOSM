@@ -38,3 +38,5 @@ bash "$script" analyze
 汇总表中 speed16 和 speed32 指同线程基线与候选之比，scale_old 和 scale_new 指同一版本 16 与 32 线程之比。pairs 为双边完成数，a_only、b_only 分别只有分子配置、分母配置完成，wins 表示分母配置更快。ratio 为配对总用时之比，median 和 geomean 按文件计算。Mupdates_s 以输入流长度计，不等于每秒物理写边数。common 列只使用四个配置都完成的交集。restricted_mean 以相同限时截断所有观测，只用于限时内的服务成本比较。test_active/test_empty 分别使用独立算出的正数和零条相关更新。eligibility.py 按无序端点标签对及边标签统计原始更新流，再与查询的不同标签三元组求交。四条流已验证无重复、无已存在的边，故这个数应等于正常返回时的 applied。unknown_applied 是没有一次成功返回可查验的文件数。独立分类只用于分组，不填补匹配结果与时间。
 
 analyze 会运行 crosscheck.py、summarize.py 和 dashboard.py。将已发布的 CSV、Python 源码与 dashboard.html.in 放在同一目录即可离线运行这三条命令。若已安装 Node.js，还可运行 `python3 check-view.py Cross.html` 检查页面筛选与数据处理。附加对照与命令见 [SECONDARY.md](SECONDARY.md)。
+
+[初始化诊断](LAYOUT.md)与无插桩补测分别使用 layout 和 confirm 阶段。运行 analyze 后，extensions.py 会将补测与主表分开输出。uncertainty.py 在每个数据集内部按查询规模分层，在各层以带标签同构类为单位有放回抽样，每次抽中一类保留其中所有文件。重复 2,000 次，记录第 2.5 和第 97.5 百分位。共同完成时间比、截断时间比、完成率百分点差分别重算。若抽样缺少可配对文件，仅该次时间比留空。重采样描述查询组成的敏感程度，无法估计单次运行的硬件噪声。

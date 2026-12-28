@@ -1,0 +1,25 @@
+### buffersuite
+projection-0 OK
+projection-1 OK
+check_factors OK
+check_leaf_index OK
+check_leaf_runs OK
+check_locality OK
+check_multicycle OK
+check_parallel_write OK
+check_partitions OK
+check_recursive OK
+check_replay OK
+check_safe_init OK
+check_safe_parallel OK
+check_safe_updates OK
+check_split OK
+check_suffix OK
+recursive-numa OK
+### buffer-wedge
+24 typed wedge cases passed, including holes, collisions, reverse duplicates, 31/32/33 and overflow
+### buffer-asan
+32 labelled cases matched exhaustive per-prefix counts at 16/32 threads and caps 1/UINT_MAX
+24 single-vertex-label cases matched exhaustive prefix counts
+6 sparse streams with holes, reverse duplicates and 3 partitions matched the triangle oracle
+24 typed wedge cases passed, including holes, collisions, reverse duplicates, 31/32/33 and overflow

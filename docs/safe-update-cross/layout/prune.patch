@@ -1,0 +1,41 @@
+--- stage.cpp
++++ prune.cpp
+@@ -372 +372 @@
+-                pos += ids.size();
++                pos = offsets[stride * v + stride - 1];
+@@ -393,0 +394,3 @@
++        // Projected vertices of the catch-all label cannot fill any
++        // role. Do not materialize that run in the read-only layout.
++        const bool prune = skipOther && !edge_labels;
+@@ -395,2 +398,16 @@
+-        for (uint w : ids)
+-            ++freq[labels[w]];
++        std::array<uint, 32> hits;
++        size_t kept = 0;
++        if (prune) {
++            for (uint w : ids) {
++                const uint group = labels[w];
++                if (group == stride - 2)
++                    continue;
++                ++freq[group];
++                if (kept < hits.size())
++                    hits[kept] = w;
++                ++kept;
++            }
++        } else {
++            for (uint w : ids)
++                ++freq[labels[w]];
++        }
+@@ -410,2 +427,10 @@
+-            for (uint w : ids)
+-                targets[pos[labels[w]]++] = w;
++            if (prune && kept <= hits.size()) {
++                for (size_t j = 0; j < kept; ++j) {
++                    const uint w = hits[j];
++                    targets[pos[labels[w]]++] = w;
++                }
++            } else {
++                for (uint w : ids)
++                    if (!prune || labels[w] != stride - 2)
++                        targets[pos[labels[w]]++] = w;
++            }
