@@ -1,0 +1,57 @@
+Internal ctest changing into directory: /home/haibin/pcsm-index.hxYWa0/cpu
+Test project /home/haibin/pcsm-index.hxYWa0/cpu
+      Start  1: safe_update.invariants
+ 1/24 Test  #1: safe_update.invariants ............   Passed    0.00 sec
+      Start  2: safe_update.batch_labels
+ 2/24 Test  #2: safe_update.batch_labels ..........   Passed    1.86 sec
+      Start  3: safe_update.safe_parallel
+ 3/24 Test  #3: safe_update.safe_parallel .........   Passed   10.36 sec
+      Start  4: safe_update.safe_updates
+ 4/24 Test  #4: safe_update.safe_updates ..........   Passed   20.36 sec
+      Start  5: safe_update.safe_init
+ 5/24 Test  #5: safe_update.safe_init .............   Passed    8.26 sec
+      Start  6: safe_update.partitions
+ 6/24 Test  #6: safe_update.partitions ............   Passed    7.09 sec
+      Start  7: safe_update.parallel_write
+ 7/24 Test  #7: safe_update.parallel_write ........   Passed    7.31 sec
+      Start  8: safe_update.replay
+ 8/24 Test  #8: safe_update.replay ................   Passed   10.36 sec
+      Start  9: safe_update.adaptive
+ 9/24 Test  #9: safe_update.adaptive ..............   Passed   19.96 sec
+      Start 10: safe_update.projection
+10/24 Test #10: safe_update.projection ............   Passed   37.51 sec
+      Start 11: safe_update.factors
+11/24 Test #11: safe_update.factors ...............   Passed    6.18 sec
+      Start 12: safe_update.leaf_runs
+12/24 Test #12: safe_update.leaf_runs .............   Passed   24.39 sec
+      Start 13: safe_update.locality
+13/24 Test #13: safe_update.locality ..............   Passed    3.02 sec
+      Start 14: safe_update.multicycle
+14/24 Test #14: safe_update.multicycle ............   Passed    9.33 sec
+      Start 15: safe_update.suffix
+15/24 Test #15: safe_update.suffix ................   Passed    3.75 sec
+      Start 16: safe_update.split
+16/24 Test #16: safe_update.split .................   Passed    4.85 sec
+      Start 17: safe_update.recursive
+17/24 Test #17: safe_update.recursive .............   Passed    2.58 sec
+      Start 18: safe_update.leaf_index
+18/24 Test #18: safe_update.leaf_index ............   Passed    3.05 sec
+      Start 19: safe_update.recursive_numa
+19/24 Test #19: safe_update.recursive_numa ........   Passed    1.67 sec
+      Start 20: safe_update.taskflow_insertions
+20/24 Test #20: safe_update.taskflow_insertions ...   Passed   22.27 sec
+      Start 21: safe_update.batch_modes
+21/24 Test #21: safe_update.batch_modes ...........   Passed    4.66 sec
+      Start 22: safe_update.incremental_counts
+22/24 Test #22: safe_update.incremental_counts ....   Passed   53.38 sec
+      Start 23: safe_update.parallel_turboflux
+23/24 Test #23: safe_update.parallel_turboflux ....   Passed    9.51 sec
+      Start 24: safe_update.parallel_symbi
+24/24 Test #24: safe_update.parallel_symbi ........   Passed    8.86 sec
+
+100% tests passed, 0 tests failed out of 24
+
+Label Time Summary:
+safe_update    = 280.59 sec*proc (24 tests)
+
+Total Test time (real) = 280.61 sec

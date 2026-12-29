@@ -1,0 +1,13 @@
+Internal ctest changing into directory: /home/haibin/pcsm-index.hxYWa0/packed-build
+Test project /home/haibin/pcsm-index.hxYWa0/packed-build
+    Start 23: safe_update.parallel_turboflux
+1/2 Test #23: safe_update.parallel_turboflux ...   Passed    8.15 sec
+    Start 24: safe_update.parallel_symbi
+2/2 Test #24: safe_update.parallel_symbi .......   Passed    7.95 sec
+
+100% tests passed, 0 tests failed out of 2
+
+Label Time Summary:
+safe_update    =  16.10 sec*proc (2 tests)
+
+Total Test time (real) =  16.11 sec

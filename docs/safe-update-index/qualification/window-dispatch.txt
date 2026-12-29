@@ -1,0 +1,26 @@
+Internal ctest changing into directory: /home/haibin/pcsm-index.hxYWa0/cpu
+Test project /home/haibin/pcsm-index.hxYWa0/cpu
+    Start 21: safe_update.batch_modes
+1/2 Test #21: safe_update.batch_modes ..........   Passed    4.72 sec
+    Start 22: safe_update.incremental_counts
+2/2 Test #22: safe_update.incremental_counts ...   Passed   59.71 sec
+
+100% tests passed, 0 tests failed out of 2
+
+Label Time Summary:
+safe_update    =  64.43 sec*proc (2 tests)
+
+Total Test time (real) =  64.43 sec
+Internal ctest changing into directory: /home/haibin/pcsm-index.hxYWa0/gpu
+Test project /home/haibin/pcsm-index.hxYWa0/gpu
+    Start 21: safe_update.batch_modes
+1/2 Test #21: safe_update.batch_modes ..........   Passed    4.89 sec
+    Start 22: safe_update.incremental_counts
+2/2 Test #22: safe_update.incremental_counts ...   Passed   63.07 sec
+
+100% tests passed, 0 tests failed out of 2
+
+Label Time Summary:
+safe_update    =  67.96 sec*proc (2 tests)
+
+Total Test time (real) =  67.96 sec

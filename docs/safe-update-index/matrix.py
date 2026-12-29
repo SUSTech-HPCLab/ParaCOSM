@@ -20,7 +20,8 @@ def digest(path):
     return hashlib.sha256(Path(path).read_bytes()).hexdigest()
 
 
-def run(node, row, algorithm, t, rep, resident):
+def run(node, row, algorithm, t, rep, resident, version):
+    folder, exe, binary = version
     output = folder / f"{row['ds']}-{row['size']}-{row['rank']}-{algorithm}-{t}-{rep}.json"
     query = opts.data / row['path']
     assert digest(query) == row['sha256']
@@ -34,7 +35,7 @@ def run(node, row, algorithm, t, rep, resident):
     env = {k: v for k, v in os.environ.items() if not k.startswith(('OMP_', 'GOMP_', 'PCSM_'))}
     env.update(OMP_NUM_THREADS=str(t), OMP_DYNAMIC='FALSE', OMP_PROC_BIND='true',
                GOMP_CPU_AFFINITY=' '.join(cpus))
-    cmd = ['taskset', '-c', ','.join(cpus), opts.exe.resolve(),
+    cmd = ['taskset', '-c', ','.join(cpus), exe.resolve(),
            opts.data / 'exp' / (row['ds'] + '.bin'), query,
            str(t), str(opts.limit), str(opts.seconds), opts.mode, algorithm]
     begin = time.monotonic()
@@ -89,11 +90,11 @@ def lane(i):
     resident = {}
     for j, row in enumerate(rows[i::len(nodes)]):
         for rep in range(opts.reps):
-            tasks = list(itertools.product(opts.algos.split(','), [16, 32]))
+            tasks = list(itertools.product(opts.algos.split(','), [16, 32], versions))
             if (i+j+rep) % 2:
                 tasks.reverse()
-            for alg, t in tasks:
-                run(nodes[i], row, alg, t, rep, resident)
+            for alg, t, version in tasks:
+                run(nodes[i], row, alg, t, rep, resident, version)
     for proc in resident.values():
         proc.stdin.close()
         assert proc.wait(timeout=60) == 0
@@ -113,11 +114,18 @@ if __name__ == '__main__':
     parser.add_argument('--nodes', default='0,2,4,6')
     parser.add_argument('--resident', action='store_true')
     parser.add_argument('--full', action='store_true')
+    parser.add_argument('--compare', nargs=2, type=Path, metavar=('BINARY', 'OUTPUT'))
     opts = parser.parse_args()
     folder = opts.output
     folder.mkdir(exist_ok=True)
     nodes = list(map(int, opts.nodes.split(',')))
-    binary = digest(opts.exe)
+    versions = [(folder, opts.exe, digest(opts.exe))]
+    if opts.compare:
+        if opts.resident:
+            parser.error('paired comparison requires fresh processes')
+        other, destination = opts.compare
+        destination.mkdir(exist_ok=True)
+        versions.append((destination, other, digest(other)))
     with (opts.data / 'eligibility.csv').open() as f:
         active = {(r['ds'], r['size'], r['rank']) for r in csv.DictReader(f)
                   if r['valid'] == 'ok' and int(r['expected_applied'])}

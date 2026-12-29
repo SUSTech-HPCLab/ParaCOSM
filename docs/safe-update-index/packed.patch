@@ -1,0 +1,112 @@
+--- a/ParaCOSM/CSM/core/inter_executor/safe_update/candidates.hpp
++++ b/ParaCOSM/CSM/core/inter_executor/safe_update/candidates.hpp
+@@ -51,51 +51,83 @@
+     std::unique_ptr<uint[]> build(const Rows& rows, const Delta& delta,
+                                   const Graph& q, size_t threads) const {
+         const auto n = rows.vertices;
+-        // Separate columns allow parallel writes to the current role
+-        // without modifying any cache word being read as a dependency.
+-        std::unique_ptr<uint8_t[]> valid(new uint8_t[order.size() * n]);
++        // Store candidate columns as bitsets, one word per 64 vertices.
++        // First prune by labels and, where available, required edge types.
++        const size_t words = (n + 63) / 64;
++        std::unique_ptr<uint64_t[]> valid(new uint64_t[order.size() * words]);
+         std::unique_ptr<uint[]> result(new uint[n]);
++        std::array<uint, 256> byLabel{};
++        std::array<uint, 32> needs{};
++        const bool typed = rows.runs && rows.runs->vl == 1;
++        for (auto u : order) {
++            const uint label = q.GetVertexLabel(u);
++            if (label < byLabel.size()) byLabel[label] |= 1u << u;
++            if (typed) needs[u] = rows.runs->roles[u].need;
++        }
+         auto supported = [&](uint v, const Relation& r) {
+-            const auto* column = valid.get() + r.role * n;
++            const auto* column = valid.get() + r.role * words;
++            auto test = [&](uint w) { return (column[w / 64] >> (w % 64)) & 1; };
+             if (rows.runs) {
+                 for (uint w : rows.neighbors(v, r.slot))
+-                    if (column[w]) return true;
++                    if (test(w)) return true;
+             } else {
+                 for (const auto& w : rows.range(v, r.label))
+-                    if (column[w] && rows.edgeLabel(&w) == r.edge) return true;
++                    if (test(w) && rows.edgeLabel(&w) == r.edge) return true;
+             }
+             for (uint p = delta.scratch[v]; p != Delta::none; p = delta.links[p].next) {
+                 const auto& link = delta.links[p];
+-                if (link.edge == r.edge && column[link.to]) return true;
++                if (link.edge == r.edge && test(link.to)) return true;
+             }
+             return false;
+         };
+ #pragma omp parallel num_threads(threads)
+         {
++#pragma omp for schedule(static, 64)
++            for (size_t block = 0; block < words; ++block) {
++                std::array<uint64_t, 32> bits{};
++                for (size_t v = block * 64; v < std::min(n, (block + 1) * 64); ++v) {
++                    const uint label = rows.labels[v];
++                    uint possible = 0;
++                    if (label < byLabel.size()) possible = byLabel[label];
++                    else
++                        for (auto u : order)
++                            if (q.GetVertexLabel(u) == label) possible |= 1u << u;
++                    if (typed && !rows.masks[v]) possible = 0;
++                    for (uint m = possible; m; m &= m-1) {
++                        const uint u = std::countr_zero(m);
++                        if (typed && (rows.masks[v] & needs[u]) != needs[u])
++                            possible &= ~(1u << u);
++                        else
++                            bits[u] |= uint64_t(1) << (v % 64);
++                    }
++                    result[v] = possible;
++                }
++                for (size_t u = 0; u < order.size(); ++u)
++                    valid[u * words + block] = bits[u];
++            }
+             for (size_t pass = 0; pass < 2 * order.size(); ++pass) {
+                 const bool top = pass < order.size();
+                 const uint u = order[top ? pass : 2 * order.size() - 1 - pass];
+-                const auto& needs = top ? parents[u] : children[u];
+-                if (!top && needs.empty()) continue;
+-                auto* col = valid.get() + u * n;
+-                const uint label = q.GetVertexLabel(u);
+-                // The implicit barrier publishes this column before dependents.
+-#pragma omp for schedule(static, 4096)
+-                for (size_t v = 0; v < n; ++v) {
+-                    bool keep = top ? rows.labels[v] == label : col[v] != 0;
+-                    if (keep)
+-                        for (const auto& r : needs)
+-                            if (!supported(v, r)) { keep = false; break; }
+-                    col[v] = keep;
++                const auto& constraints = top ? parents[u] : children[u];
++                if (constraints.empty()) continue;
++                auto* col = valid.get() + u * words;
++                // Write whole words. Readers access only earlier columns.
++#pragma omp for schedule(static, 64)
++                for (size_t block = 0; block < words; ++block) {
++                    uint64_t keep = col[block];
++                    for (auto m = keep; m; m &= m-1) {
++                        const uint bit = std::countr_zero(m);
++                        const uint v = block * 64 + bit;
++                        for (const auto& r : constraints)
++                            if (!supported(v, r)) {
++                                result[v] &= ~(1u << u);
++                                keep &= ~(uint64_t(1) << bit);
++                                break;
++                            }
++                    }
++                    col[block] = keep;
+                 }
+             }
+-#pragma omp for schedule(static)
+-            for (size_t v = 0; v < n; ++v) {
+-                uint mask = 0;
+-                for (size_t u = 0; u < order.size(); ++u)
+-                    mask |= uint(valid[u * n + v]) << u;
+-                result[v] = mask;
+-            }
+         }
+         return result;
+     }
