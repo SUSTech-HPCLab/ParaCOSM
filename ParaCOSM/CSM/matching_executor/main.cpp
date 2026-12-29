@@ -1,6 +1,8 @@
 #include <chrono>
 #include <memory>
 #include <set>
+#include <csignal>
+#include <cerrno>
 #include <iostream>
 #include <numeric>
 #include <string>
@@ -33,92 +35,6 @@
 #include "matching_executor/Parallel_NewSP/newsp_adapter.h"
 
 #include "core/inter_executor/inter_executor.h"
-
-#define Print_Time_Nano_Main(str, start) std::cout << str << std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::high_resolution_clock::now() - start).count() / 1e6 << " ms" << std::endl
-#define Print_Time_Milli_Main(str, start) std::cout << str << std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::high_resolution_clock::now() - start).count() << " ms" << std::endl
-
-
-
-
-
-// // Legacy function wrapper for backward compatibility
-// // This maintains the exact same interface as the original BatchUpdates3 function
-// inline void BatchUpdates3_InterExecutor(Graph& data_graph, matching* mm, size_t& num_v_updates, size_t& num_e_updates, 
-//     size_t& unsafe_updates, size_t& count, size_t& positive_num_results_last, 
-//     size_t& negative_num_results_last, std::atomic_bool& reach_time_limit) {
-    
-//     InterExecutor executor(data_graph, mm);
-//     executor.BatchUpdates3(
-//         num_v_updates, num_e_updates, unsafe_updates, count,
-//         positive_num_results_last, negative_num_results_last,
-//         reach_time_limit
-//     );
-// }
-
-// // Wrapper for InterExecutor::BatchUpdates (port of free BatchUpdates)
-// inline void BatchUpdates_InterExecutor(Graph& data_graph, matching* mm, size_t& num_v_updates, size_t& num_e_updates,
-//     size_t& unsafe_updates, size_t& count, size_t& positive_num_results_last,
-//     size_t& negative_num_results_last, std::atomic_bool& reach_time_limit) {
-
-//     InterExecutor executor(data_graph, mm);
-//     executor.BatchUpdates(
-//         num_v_updates, num_e_updates, unsafe_updates, count,
-//         positive_num_results_last, negative_num_results_last,
-//         reach_time_limit
-//     );
-// }
-
-// // Wrapper for InterExecutor::BatchUpdates2 (port of free BatchUpdates2)
-// inline void BatchUpdates2_InterExecutor(Graph& data_graph, matching* mm, size_t& num_v_updates, size_t& num_e_updates,
-//     size_t& unsafe_updates, size_t& count, size_t& positive_num_results_last,
-//     size_t& negative_num_results_last, std::atomic_bool& reach_time_limit) {
-
-//     InterExecutor executor(data_graph, mm);
-//     executor.BatchUpdates2(
-//         num_v_updates, num_e_updates, unsafe_updates, count,
-//         positive_num_results_last, negative_num_results_last,
-//         reach_time_limit
-//     );
-// }
-
-// // Wrapper for InterExecutor::BatchUpdates_OpenMP (port of free BatchUpdates_OpenMP)
-// inline void BatchUpdates_OpenMP_InterExecutor(Graph& data_graph, matching* mm, size_t& num_v_updates, size_t& num_e_updates,
-//     size_t& unsafe_updates, size_t& count, size_t& positive_num_results_last,
-//     size_t& negative_num_results_last, std::atomic_bool& reach_time_limit) {
-
-//     InterExecutor executor(data_graph, mm);
-//     executor.BatchUpdates_OpenMP(
-//         num_v_updates, num_e_updates, unsafe_updates, count,
-//         positive_num_results_last, negative_num_results_last,
-//         reach_time_limit
-//     );
-// }
-
-// // Wrapper for InterExecutor::ProcessBatchUpdatesQueue (port of free ProcessBatchUpdates)
-// inline void ProcessBatchUpdates_InterExecutor(Graph& data_graph, matching* mm, size_t& num_v_updates, size_t& num_e_updates,
-//     size_t& unsafe_updates, size_t& count, size_t& positive_num_results_last,
-//     size_t& negative_num_results_last, std::atomic_bool& reach_time_limit) {
-
-//     InterExecutor executor(data_graph, mm);
-//     executor.ProcessBatchUpdatesQueue(
-//         num_v_updates, num_e_updates, unsafe_updates, count,
-//         positive_num_results_last, negative_num_results_last,
-//         reach_time_limit
-//     );
-// }
-
-// // Wrapper for InterExecutor::SingleThreadUpdate (port of free SingleThreadUpdate)
-// inline void SingleThreadUpdate_InterExecutor(Graph& data_graph, matching* mm, size_t& num_v_updates, size_t& num_e_updates,
-//     size_t& unsafe_updates, size_t& count, size_t& positive_num_results_last,
-//     size_t& negative_num_results_last, std::atomic_bool& reach_time_limit) {
-
-//     InterExecutor executor(data_graph, mm);
-//     executor.SingleThreadUpdate(
-//         num_v_updates, num_e_updates, unsafe_updates, count,
-//         positive_num_results_last, negative_num_results_last,
-//         reach_time_limit
-//     );
-// }
 
 // Unified wrapper: dispatch by update_mode string and call the corresponding InterExecutor method
 inline void RunUpdates_InterExecutor(Graph& data_graph, matching* mm, size_t& num_v_updates, size_t& num_e_updates,
@@ -258,6 +174,8 @@ static bool supported(const std::string& algorithm, const std::string& mode) {
     if (!modes.count(mode) || !algorithms.count(algorithm)) return false;
     if (algorithm == "parallel_newsp")
         return mode == "versioned" || mode.starts_with("gpu_bfs");
+    if (mode == "versioned" || mode.starts_with("gpu"))
+        return algorithm.starts_with("parallel_");
     if (mode == "safe_parallel" && (algorithm == "parallel_turboflux" || algorithm == "parallel_symbi"))
         return true;
     if (mode.starts_with("safe_")) return algorithm == "parallel_graphflow";
@@ -289,22 +207,38 @@ static uint64_t run_one_query(
         RunUpdates_InterExecutor(data_graph, mm.get(), num_v, num_e, unsafe, count,
             pos_last, neg_last, reach_time_limit, update_mode, thread_num);
     };
-    // Time ONLY the incremental-matching phase (deep copy + preprocessing above
-    // are excluded, so the reported time is comparable to single-query mode's
-    // "Incremental Matching:" — not polluted by the ~6s LJ graph deep copy).
+    // Fork and preprocessing are excluded from the incremental timer.
     auto t_search = std::chrono::high_resolution_clock::now();
     execute_with_time_limit(run, time_limit, reach_time_limit);
     double ms = std::chrono::duration_cast<std::chrono::microseconds>(
         std::chrono::high_resolution_clock::now() - t_search).count() / 1000.0;
     if (search_ms) *search_ms = ms;
 
-    uint64_t pos = 0;
     if (reach_time_limit) return UINT64_MAX;
-    size_t p = 0; mm->GetNumPositiveResults(p); pos = p;
-
+    size_t pos = 0;
+    mm->GetNumPositiveResults(pos);
     return pos;
 }
 
+
+static std::string csv_field(const std::string& value) {
+    if (value.find_first_of(",\r\n\"") == std::string::npos) return value;
+    std::string out = "\"";
+    for (char c : value) {
+        if (c == '"') out += '"';
+        out += c;
+    }
+    return out + '"';
+}
+
+// A CLI process owns one trial. A stalled kernel must never publish a
+// partial count as a complete result. Only async-signal-safe calls here.
+static void timed_out(int) {
+    constexpr char message[] = "TIMEOUT\n";
+    const auto ignored = write(STDERR_FILENO, message, sizeof(message) - 1);
+    (void)ignored;
+    _exit(124);
+}
 
 int main(int argc, char *argv[])
 {
@@ -356,7 +290,8 @@ int main(int argc, char *argv[])
     }
 #endif
 
-    const bool available = supported(algorithm, update_mode) && thread_num > 0;
+    const bool available = supported(algorithm, update_mode) && thread_num > 0 &&
+        !(update_mode.starts_with("safe_") && (homo || print_enum));
     if (!available) {
         std::cerr << "UNSUPPORTED algorithm=" << algorithm << " mode=" << update_mode
                   << " threads=" << thread_num << '\n';
@@ -368,16 +303,20 @@ int main(int argc, char *argv[])
         auto t_load = My_Get_Time();
         std::cout << "----------- Batch: loading data once ------------" << std::endl;
         Graph pristine_data {};
-        pristine_data.LoadFromFile(initial_path);
-        pristine_data.PrintMetaData();
-        pristine_data.LoadUpdateStream(stream_path);
+        if (available) {
+            pristine_data.LoadFromFile(initial_path);
+            pristine_data.PrintMetaData();
+            pristine_data.LoadUpdateStream(stream_path);
+        }
 
         Print_Time("Load data + stream: ", t_load);
 
         // collect & sort query files
         std::vector<std::string> qfiles;
         for (auto& e : std::filesystem::directory_iterator(query_dir))
-            if (e.is_regular_file()) qfiles.push_back(e.path().string());
+            if (e.is_regular_file() && (csv_out.empty() || !std::filesystem::exists(csv_out) ||
+                    !std::filesystem::equivalent(e.path(), csv_out)))
+                qfiles.push_back(e.path().string());
         std::sort(qfiles.begin(), qfiles.end());
         std::cout << "[batch] " << qfiles.size() << " queries in " << query_dir << std::endl;
 
@@ -391,9 +330,11 @@ int main(int argc, char *argv[])
             auto t_q = My_Get_Time();
             std::string qname = std::filesystem::path(qfiles[i]).filename().string();
 
+            const auto dir_csv = csv_field(query_dir);
+            const auto name_csv = csv_field(qname);
             if (!available) {
-                if (csv) fprintf(csv, "%s,%s,UNSUPPORTED,%s,,%zu\n", query_dir.c_str(),
-                                 qname.c_str(), update_mode.c_str(), thread_num);
+                if (csv) fprintf(csv, "%s,%s,UNSUPPORTED,%s,,%zu\n", dir_csv.c_str(),
+                                 name_csv.c_str(), csv_field(update_mode).c_str(), thread_num);
                 continue;
             }
             // Crash isolation: run each query in a forked child. A segfault (a
@@ -404,6 +345,7 @@ int main(int argc, char *argv[])
             // eager deep copy). Result is returned through a pipe.
             int pfd[2];
             if (pipe(pfd) != 0) { perror("pipe"); return 2; }
+            fflush(stdout);
             pid_t pid = fork();
             if (pid < 0) { perror("fork"); close(pfd[0]); close(pfd[1]); return 2; }
             if (pid == 0) {
@@ -437,7 +379,8 @@ int main(int argc, char *argv[])
                 while (true) {
                     pid_t r = waitpid(pid, &status, WNOHANG);
                     if (r == pid) break;            // child exited
-                    if (r < 0) break;               // error
+                    if (r < 0 && errno == EINTR) continue;
+                    if (r < 0) { perror("waitpid"); return 2; }               // error
                     if (waited >= (double)time_limit) {
                         kill(pid, SIGKILL);
                         waitpid(pid, &status, 0);   // reap
@@ -449,7 +392,11 @@ int main(int argc, char *argv[])
                     waited += step;
                 }
             } else {
-                waitpid(pid, &status, 0);
+                while (waitpid(pid, &status, 0) < 0) {
+                    if (errno == EINTR) continue;
+                    perror("waitpid");
+                    return 2;
+                }
             }
             char buf[64] = {0};
             ssize_t rd = killed_by_watchdog ? 0 : read(pfd[0], buf, sizeof(buf) - 1);
@@ -465,7 +412,7 @@ int main(int argc, char *argv[])
                 crashed = sscanf(buf, "%llu %lf", &p, &search_ms) != 2;
                 pos = p;
             }
-            // wall = copy+preproc+search; search_ms = incremental matching only.
+            // Wall time includes child startup and preprocessing.
             if (crashed)
                 printf("[batch] %4zu/%zu  %-12s  CRASH        (wall=%.0fms sig=%d)\n",
                        i+1, qfiles.size(), qname.c_str(), wall_ms,
@@ -482,7 +429,7 @@ int main(int argc, char *argv[])
                 std::string mcol = crashed ? std::string("CRASH")
                                  : (pos==UINT64_MAX ? std::string("TIMEOUT")
                                                     : std::to_string(pos));
-                fprintf(csv, "%s,%s,%s,%s,%.1f,%zu\n", query_dir.c_str(), qname.c_str(),
+                fprintf(csv, "%s,%s,%s,%s,%.1f,%zu\n", dir_csv.c_str(), name_csv.c_str(),
                         mcol.c_str(), update_mode.c_str(), search_ms, thread_num);
                 fflush(csv);
             }
@@ -492,7 +439,7 @@ int main(int argc, char *argv[])
         return available ? 0 : 2;
     }
 
-    // std::cout << "use " << thread_num << " threads for incresemental matching " << std::endl;
+
     
     std::chrono::high_resolution_clock::time_point start;
 
@@ -542,76 +489,41 @@ int main(int argc, char *argv[])
     }
 
 
-    {
-        // #pragma omp single
-        {
-
-        std::cout << "--------- Incremental Matching --------" << std::endl;
-
-        if(auto_tuning == 1){
-            std::cout << "auto_tuning on:" << auto_tuning << std::endl;
-        }else if(auto_tuning == 0){
-            std::cout << "auto_tuning off:" << auto_tuning << std::endl;
-            std::cout << "use " << thread_num << " threads for incresemental matching " << std::endl;
-        }
-        // 
-
-
-
-
-        data_graph.LoadUpdateStream(stream_path);
-            
-        size_t num_v_updates = 0ul, num_e_updates = 0ul;
-
-            // count unsafe updates
-        size_t positive_num_results_last = 0ul, negative_num_results_last = 0ul;
-        // size_t positive_num_results_cur = 0ul, negative_num_results_cur = 0ul;
-        size_t unsafe_updates = 0ul;
-            
-        size_t count = 0ul;
-
-
-        // auto timer = std::chrono::high_resolution_clock::now();
-        start = My_Get_Time();
-
-        // Select update strategy (mode variable removed as it's not used)
-
-        try {
-            RunUpdates_InterExecutor(
-                data_graph, mm.get(), num_v_updates, num_e_updates, unsafe_updates, count,
-                positive_num_results_last, negative_num_results_last, reach_time_limit,
-                update_mode, thread_num);
-        } catch (const std::exception& ex) {
-            std::cerr << "Update error: " << ex.what() << '\n';
-
-            return 2;
-        }
-
-            Print_Time("Incremental Matching: ", start);
-
-            std::cout << num_v_updates << " vertex updates.\n";
-            std::cout << num_e_updates << " edge updates.\n";
-            std::cout << unsafe_updates << " unsafe updates.\n";
-
-            size_t positive_num_results = 0ul, negative_num_results = 0ul;
-            mm->GetNumPositiveResults(positive_num_results);
-            mm->GetNumNegativeResults(negative_num_results);
-            std::cout << positive_num_results << " positive matches.\n";
-            std::cout << negative_num_results << " negative matches.\n";
-
-            mm->PrintCounter();
-
-            size_t num_edges = 0u, num_vertices = 0ul;
-            if (!compact) mm->GetMemoryCost(num_edges, num_vertices);
-            std::cout << "\n# edges in index in total: " << num_edges;
-            std::cout << "\n# vertices in index in total: " << num_vertices;
-
-            std::cout << "\nPeak Virtual Memory: " << mem::getValue() << " KB";
-            std::cout << "\n\n----------------- End -----------------" << std::endl;
-
-
-
-
-        }
+    std::cout << "--------- Incremental Matching --------" << std::endl;
+    std::cout << "auto_tuning " << (auto_tuning ? "on:" : "off:") << auto_tuning << '\n';
+    std::cout << "use " << thread_num << " threads for incremental matching\n";
+    data_graph.LoadUpdateStream(stream_path);
+    size_t vertices = 0, edges = 0, unsafe = 0, count = 0, pos = 0, neg = 0;
+    if (time_limit != UINT_MAX) {
+        if (!time_limit) timed_out(0);
+        std::signal(SIGALRM, timed_out);
+        alarm(time_limit);
     }
+    start = My_Get_Time();
+    try {
+        RunUpdates_InterExecutor(data_graph, mm.get(), vertices, edges, unsafe, count,
+                                 pos, neg, reach_time_limit, update_mode, thread_num);
+    } catch (const std::exception& ex) {
+        alarm(0);
+        std::cerr << "Update error: " << ex.what() << '\n';
+        return 2;
+    }
+    alarm(0);
+    Print_Time("Incremental Matching: ", start);
+    std::cout << vertices << " vertex updates.\n";
+    std::cout << edges << " edge updates.\n";
+    std::cout << unsafe << " unsafe updates.\n";
+    mm->GetNumPositiveResults(pos);
+    mm->GetNumNegativeResults(neg);
+    std::cout << pos << " positive matches.\n";
+    std::cout << neg << " negative matches.\n";
+    mm->PrintCounter();
+    if (!compact) {
+        size_t num_edges = 0, num_vertices = 0;
+        mm->GetMemoryCost(num_edges, num_vertices);
+        std::cout << "\n# edges in index in total: " << num_edges;
+        std::cout << "\n# vertices in index in total: " << num_vertices;
+    }
+    std::cout << "\nPeak Virtual Memory: " << mem::getValue() << " KB";
+    std::cout << "\n\n----------------- End -----------------" << std::endl;
 }

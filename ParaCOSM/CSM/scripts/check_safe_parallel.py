@@ -8,7 +8,8 @@ import sys
 from tempfile import TemporaryDirectory
 
 
-def case(root, exe, query, labels, qlabels, seed, cycle, duplicates=False):
+def case(root, exe, query, labels, qlabels, seed, cycle, duplicates=False,
+         algorithm='parallel_graphflow'):
     rng = random.Random(seed)
     graph = dict(query)
     for i, j in itertools.combinations(range(len(labels)), 2):
@@ -80,7 +81,7 @@ if __name__ == '__main__':
             q = {(i, i+1): 0 for i in range(n-1)}
             q[0, n-1] = 0
             qlabels = [i // 2 for i in range(n)]
-            case(root, exe, q, qlabels+[0, 1], qlabels, n, True)
+            case(root, exe, q, qlabels+[0, 1], qlabels, n, True, algorithm=algorithm)
         for seed in range(8):
             n = 4 + seed % 4
             q = {(i, i+1): seed % 2 for i in range(n-1)}
@@ -88,7 +89,7 @@ if __name__ == '__main__':
                 q[0, 2] = 0
                 q[0, n-1] = 0
             qlabels = [i % 3 for i in range(n)]
-            case(root, exe, q, qlabels+[0, 1, 2, 20 if seed == 7 else 1], qlabels, seed, False, True)
+            case(root, exe, q, qlabels+[0, 1, 2, 20 if seed == 7 else 1], qlabels, seed, False, True, algorithm)
         # Multiple chunks, many shared endpoints, one leaf, reversed duplicates.
-        case(root, exe, {(0, 1): 0, (1, 2): 0}, [0]*22, [0]*3, 42, False, True)
+        case(root, exe, {(0, 1): 0, (1, 2): 0}, [0]*22, [0]*3, 42, False, True, algorithm)
     print('PASS 60 parallel checks against exhaustive prefix counts')
