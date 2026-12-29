@@ -80,9 +80,7 @@ Parrllel_SymBi::Parrllel_SymBi(Graph& query_graph, Graph& data_graph,
 , auto_tuning(auto_tuning)
 {
 
-    // this->NUM_THREAD = NUMTHREAD;
 
-    NUM_THREAD = 32;
 
     vertex_vector.resize(0);
 
@@ -99,11 +97,9 @@ Parrllel_SymBi::Parrllel_SymBi(Graph& query_graph, Graph& data_graph,
     }
 
 
-    if(query_.NumVertices() > 32){
-        BIG_THREAD = query_.NumVertices() + 2;
-    }else{
-        BIG_THREAD = NUMTHREAD + 2;
-    }
+    // The team size and thread-local storage must agree even after tuning.
+    this->NUMTHREAD = NUM_THREAD = NUMTHREAD;
+    BIG_THREAD = std::max<size_t>(query_.NumVertices(), NUMTHREAD) + 2;
 
     local_vec_extendable = std::vector<std::vector<Parrllel_SymBi::ExtendableVertex>>(BIG_THREAD, std::vector<Parrllel_SymBi::ExtendableVertex>(query_.NumVertices()));
     local_vec_m = std::vector<std::vector<uint>>(BIG_THREAD, std::vector<uint>(query_.NumVertices())); 
@@ -3057,7 +3053,7 @@ void Parrllel_SymBi::Parallel_FindMatches(uint order_index, uint depth, std::vec
 
 inline void Parrllel_SymBi::Update_Graph(Graph& data_, int v1, int v2, int label) {
 
-    data_.AddEdge(v1, v2, label);
+    if (!data_.AddEdge(v1, v2, label)) return;
 
 }
 
@@ -3356,7 +3352,7 @@ void Parrllel_SymBi::AddEdge_Single(uint v1, uint v2, uint label)
 void Parrllel_SymBi::AddEdge(uint v1, uint v2, uint label)
 {
 
-    // data_.AddEdge(v1, v2, label); // add edge to data graph
+    if (!data_.AddEdge(v1, v2, label)) return;
  
         // enumerate all query edges that matches v1 --> v2
 

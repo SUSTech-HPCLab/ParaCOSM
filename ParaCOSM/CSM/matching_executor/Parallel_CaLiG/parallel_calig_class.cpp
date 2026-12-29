@@ -246,7 +246,8 @@ void Parallel_CaLiG::ConstructCandidates()
 
                 for (uint k = 0; k < q_nbrs.size(); k++) {
                     uint uj = q_nbrs[k];
-                    if (query_.GetVertexLabel(uj) == vj_lb) {
+                    if (query_.GetVertexLabel(uj) == vj_lb &&
+                        query_.GetNeighborLabels(ui)[k] == data_.GetNeighborLabels(vi)[j]) {
                         ui_cand[uj].insert(vj);
                     }
                 }
@@ -370,7 +371,7 @@ void Parallel_CaLiG::AddAndCheck(uint ui, uint vi, vec& temp_v, vec& temp_u)
     }
 }
 
-void Parallel_CaLiG::TurnOnProcess(uint v1, uint v2)
+void Parallel_CaLiG::TurnOnProcess(uint v1, uint v2, uint label)
 {
     vec temp_v, temp_u;
 
@@ -385,7 +386,8 @@ void Parallel_CaLiG::TurnOnProcess(uint v1, uint v2)
             continue;
         }
         for (auto& [uj, _] : cidx_[v1].cand[ui]) {
-            if (data_.GetVertexLabel(v2) == query_.GetVertexLabel(uj)) {
+            if (data_.GetVertexLabel(v2) == query_.GetVertexLabel(uj) &&
+                query_.HasNeighborWithLabel(ui, uj, label)) {
                 cidx_[v1].cand[ui][uj].insert(v2);
                 if (cidx_[v1].LI[ui]) {
                     cidx_[v2].cand[uj][ui].insert(v1);
@@ -477,15 +479,16 @@ bool Parallel_CaLiG::ShellCand(std::vector<u_set>& result,
     return false;
 }
 
-int Parallel_CaLiG::NumAdd(int th, const std::vector<u_set>& cand, u_set& used)
+size_t Parallel_CaLiG::NumAdd(int th, const std::vector<u_set>& cand, u_set& used)
 {
-    int result = 0;
+    size_t result = 0;
+    if (cand.empty()) return 1;
     if (th == static_cast<int>(cand.size()) - 1) {
         int del = 0;
         for (auto& vth : used) {
             if (cand[th].count(vth)) del++;
         }
-        return static_cast<int>(cand[th].size()) - del;
+        return cand[th].size() - del;
     }
     for (auto& vth : cand[th]) {
         if (used.find(vth) == used.end()) {
@@ -516,12 +519,12 @@ bool Parallel_CaLiG::NotExit(uint shell_v, const u_set& nei, std::unordered_map<
     return true;
 }
 
-int Parallel_CaLiG::SearchCore(int th, std::unordered_map<uint, uint>& m, vec& used,
+size_t Parallel_CaLiG::SearchCore(int th, std::unordered_map<uint, uint>& m, vec& used,
     const vec& c, const std::vector<u_set>& c_n,
     const vec& s, const std::vector<u_set>& s_n,
     std::unordered_map<uint, u_set>& c2check)
 {
-    int result = 0;
+    size_t result = 0;
     if (th == static_cast<int>(c.size())) {
         std::vector<u_set> candidates;
         if (ShellCand(candidates, m, s, s_n, used)) return 0;
@@ -595,11 +598,11 @@ void Parallel_CaLiG::AddEdge(uint v1, uint v2, uint label)
     uint mx = std::max(v1, v2);
     if (mx >= cidx_.size()) cidx_.resize(mx + 1);
 
-    data_.AddEdge(v1, v2, label);
+    if (!data_.AddEdge(v1, v2, label)) return;
 
     // Update CaLiG index for both directions
-    TurnOnProcess(v1, v2);
-    TurnOnProcess(v2, v1);
+    TurnOnProcess(v1, v2, label);
+    TurnOnProcess(v2, v1, label);
 
     // Enumerate matches
     size_t num_results = 0;
@@ -680,7 +683,7 @@ bool Parallel_CaLiG::Classify(uint v1, uint v2, uint label)
     for (auto& [ui, cand_map] : cidx_[v1].cand) {
         if (v1_lb != query_.GetVertexLabel(ui)) continue;
         for (auto& [uj, _] : cand_map) {
-            if (query_.GetVertexLabel(uj) == v2_lb) {
+            if (query_.GetVertexLabel(uj) == v2_lb && query_.HasNeighborWithLabel(ui, uj, label)) {
                 return false;  // unsafe
             }
         }
@@ -689,7 +692,7 @@ bool Parallel_CaLiG::Classify(uint v1, uint v2, uint label)
     for (auto& [uj, cand_map] : cidx_[v2].cand) {
         if (v2_lb != query_.GetVertexLabel(uj)) continue;
         for (auto& [ui, _] : cand_map) {
-            if (query_.GetVertexLabel(ui) == v1_lb) {
+            if (query_.GetVertexLabel(ui) == v1_lb && query_.HasNeighborWithLabel(uj, ui, label)) {
                 return false;  // unsafe
             }
         }
@@ -715,7 +718,7 @@ void Parallel_CaLiG::UpdateIndexForEdge(uint v1, uint v2, uint label)
 {
     uint mx = std::max(v1, v2);
     if (mx >= cidx_.size()) cidx_.resize(mx + 1);
-    TurnOnProcess(v1, v2);
+    TurnOnProcess(v1, v2, label);
 }
 
 void Parallel_CaLiG::PrepareBatchEnumeration(size_t num_threads)

@@ -62,10 +62,10 @@ void Graph::RemoveVertex(uint id)
     hash_adj_[id].clear();
 }
 
-void Graph::AddEdge(uint v1, uint v2, uint label)
+bool Graph::AddEdge(uint v1, uint v2, uint label)
 {
     auto lower = std::lower_bound(neighbors_[v1].begin(), neighbors_[v1].end(), v2);
-    if (lower != neighbors_[v1].end() && *lower == v2) return;
+    if (lower != neighbors_[v1].end() && *lower == v2) return false;
     
     size_t dis = std::distance(neighbors_[v1].begin(), lower);
     neighbors_[v1].emplace(lower, v2);
@@ -100,6 +100,7 @@ void Graph::AddEdge(uint v1, uint v2, uint label)
     };
     maybe_hash_insert(v1, v2, label);
     maybe_hash_insert(v2, v1, label);
+    return true;
 }
 
 void Graph::AddEdgeVersioned(uint v1, uint v2, uint label, uint timestamp)
@@ -439,7 +440,7 @@ void Graph::LoadUpdateStream(const std::string &path)
     }
     std::ifstream ifs(path);
 
-    // updates_.clear();
+    updates_ = {};
     updates_vec_.clear();
     // updates_.reserve(10000);
     updates_vec_.reserve(10000);

@@ -49,3 +49,9 @@ add_test(NAME safe_update.batch_modes
             "$<TARGET_FILE:csm>")
 set_tests_properties(safe_update.batch_modes PROPERTIES LABELS safe_update
     RUN_SERIAL TRUE TIMEOUT 240)
+
+add_test(NAME safe_update.incremental_counts
+    COMMAND "${Python3_EXECUTABLE}" -B "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_incremental_counts.py"
+            "$<TARGET_FILE:csm>")
+set_tests_properties(safe_update.incremental_counts PROPERTIES LABELS safe_update RUN_SERIAL TRUE
+    TIMEOUT 240 ENVIRONMENT "OMP_WAIT_POLICY=PASSIVE;PYTHONOPTIMIZE=0")

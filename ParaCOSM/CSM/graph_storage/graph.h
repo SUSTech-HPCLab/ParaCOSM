@@ -110,7 +110,7 @@ private:
 public:
     void AddVertex(uint id, uint label);
     void RemoveVertex(uint id);
-    void AddEdge(uint v1, uint v2, uint label);
+    bool AddEdge(uint v1, uint v2, uint label);
     void AddEdgeVersioned(uint v1, uint v2, uint label, uint timestamp);
 
     // Batch parallel insert with per-edge timestamps.

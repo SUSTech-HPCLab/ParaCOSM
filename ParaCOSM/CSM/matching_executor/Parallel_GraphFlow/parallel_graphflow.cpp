@@ -2862,7 +2862,7 @@ bool Parallel_Graphflow::Classify(uint v1, uint v2, uint label){
  */
 void Parallel_Graphflow::AddEdge(uint v1, uint v2, uint label)
 {
-    data_.AddEdge(v1, v2, label);
+    if (!data_.AddEdge(v1, v2, label)) return;
 
     std::vector<uint> m(query_.NumVertices(), UNMATCHED);
 
@@ -3008,7 +3008,7 @@ size_t Parallel_Graphflow::EnumerateNewEdge(uint v1, uint v2, uint label, size_t
 
 void Parallel_Graphflow::AddEdgeWithSubflow(uint v1, uint v2, uint label, tf::Subflow& sf)
 {
-    data_.AddEdge(v1, v2, label);
+    if (!data_.AddEdge(v1, v2, label)) return;
 
     std::vector<uint> m(query_.NumVertices(), UNMATCHED);
     std::vector<bool> visited(data_.NumVertices(), false);

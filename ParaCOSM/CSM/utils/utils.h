@@ -33,6 +33,7 @@ inline void execute_with_time_limit(std::function<void()> fun, uint time_limit, 
             std::cout << "Timeout " << time_limit << "s\n";
         }
     } while (status != std::future_status::ready);
+    future.get();  // Propagate failures instead of reporting a successful zero.
 }
 
 namespace mem {

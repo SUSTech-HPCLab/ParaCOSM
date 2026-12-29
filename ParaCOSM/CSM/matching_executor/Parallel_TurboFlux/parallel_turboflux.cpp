@@ -2234,7 +2234,7 @@ bool Parallel_TurboFlux::Classify(uint v1, uint v2, uint label){
  */
 void Parallel_TurboFlux::AddEdge(uint v1, uint v2, uint label)
 {
-    data_.AddEdge(v1, v2, label);
+    if (!data_.AddEdge(v1, v2, label)) return;
 
     // enumerate all query edges that matches v1 --> v2
     for (uint u1 = 0; u1 < query_.NumVertices(); u1++)

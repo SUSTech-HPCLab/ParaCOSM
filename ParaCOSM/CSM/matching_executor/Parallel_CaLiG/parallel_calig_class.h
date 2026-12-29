@@ -114,7 +114,7 @@ private:
 
     // CaLiG index maintenance
     void TurnOff(uint vi);
-    void TurnOnProcess(uint v1, uint v2);
+    void TurnOnProcess(uint v1, uint v2, uint label);
     void TurnOffProcess(uint v1, uint v2);
     void AddAndCheck(uint ui, uint vi, vec& temp_v, vec& temp_u);
     void DeleteAndCheck(uint ui, uint vi);
@@ -122,13 +122,13 @@ private:
     bool TryNei(uint th, uint vi, uint ui, u_set& used, vec& to_check);
 
     // CaLiG search
-    int SearchCore(int th, std::unordered_map<uint, uint>& m, vec& used,
+    size_t SearchCore(int th, std::unordered_map<uint, uint>& m, vec& used,
                    const vec& c, const std::vector<u_set>& c_n,
                    const vec& s, const std::vector<u_set>& s_n,
                    std::unordered_map<uint, u_set>& c2check);
     bool ShellCand(std::vector<u_set>& result, std::unordered_map<uint, uint>& m,
                    const vec& s, const std::vector<u_set>& s_n, vec& used);
-    int NumAdd(int th, const std::vector<u_set>& cand, u_set& used);
+    size_t NumAdd(int th, const std::vector<u_set>& cand, u_set& used);
     bool NotExit(uint shell_v, const u_set& nei, std::unordered_map<uint, uint>& m);
 
     // Safe-edge classification helpers

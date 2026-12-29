@@ -244,14 +244,8 @@ public:
     );
 
     /**
-     * @brief Batch-all mode: pre-classify ALL updates, add unsafe edges to graph,
-     * then enumerate matches for ALL unsafe edges in parallel across threads.
-     *
-     * This achieves inter-update parallelism: multiple unsafe edges' match
-     * enumeration runs concurrently on different threads, each using thread-local
-     * visited arrays via EnumerateNewEdge(). Note: match counts may differ
-     * slightly from serial processing because all unsafe edges are visible in
-     * the graph simultaneously.
+     * @brief Pre-classify insertions in parallel and apply them in stream order.
+     * Use safe_parallel for concurrent enumeration with prefix visibility.
      */
     void BatchUpdates_AllAtOnce(
         size_t& num_v_updates,

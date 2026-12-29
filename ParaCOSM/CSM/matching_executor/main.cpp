@@ -1,4 +1,6 @@
 #include <chrono>
+#include <memory>
+#include <set>
 #include <iostream>
 #include <numeric>
 #include <string>
@@ -198,65 +200,89 @@ inline void RunUpdates_InterExecutor(Graph& data_graph, matching* mm, size_t& nu
             positive_num_results_last, negative_num_results_last, reach_time_limit);
 #endif
     } else {
-        // default fallback
-        executor.BatchUpdates3(
-            num_v_updates, num_e_updates, unsafe_updates, count,
-            positive_num_results_last, negative_num_results_last, reach_time_limit);
+        throw std::invalid_argument("unknown update mode: " + update_mode);
     }
 }
 
 
 // ---------------------------------------------------------------------------
-// Batch helper: run ONE query against a fresh copy of the (already-parsed) data
-// graph, applying the update stream, and print a compact one-line result.
-// Used by --query-dir so the 50s data-graph parse happens only once.
-// `pristine_data` is copied (deep) per call so each query starts from the same
-// graph state; the update stream is provided pre-parsed in `stream_updates`.
-// Returns positive match count (UINT64_MAX on timeout).
-// ---------------------------------------------------------------------------
+// Use the same factory for individual queries and forked directory workers.
+static std::unique_ptr<matching> make_matcher(
+    const std::string& algorithm, Graph& query_graph, Graph& data_graph,
+    uint max_num_results, bool print_prep, bool print_enum, bool homo,
+    size_t thread_num, size_t auto_tuning, const std::vector<std::vector<uint>>& orders)
+{
+    // Single Thread Version
+    if (algorithm == "sj-tree")
+        return std::make_unique<SJTree>(query_graph, data_graph, max_num_results, print_prep, print_enum, homo);
+    else if (algorithm == "graphflow")
+        return std::make_unique<Graphflow>(query_graph, data_graph, max_num_results, print_prep, print_enum, homo);
+    else if (algorithm == "turboflux")
+        return std::make_unique<TurboFlux>(query_graph, data_graph, max_num_results, print_prep, print_enum, homo);
+    else if (algorithm == "symbi")
+        return std::make_unique<SymBi>(query_graph, data_graph, max_num_results, print_prep, print_enum, homo, orders);
+    else if (algorithm == "iedyn")
+        return std::make_unique<IEDyn>(query_graph, data_graph, max_num_results, print_prep, print_enum, homo);
+
+    // Parallel Version
+    else if (algorithm == "parallel_symbi")
+        return std::make_unique<Parrllel_SymBi>(query_graph, data_graph, max_num_results, print_prep, print_enum, homo, orders, thread_num, auto_tuning);
+    else if (algorithm == "parallel_turboflux")
+        return std::make_unique<Parallel_TurboFlux>(query_graph, data_graph, max_num_results, print_prep, print_enum, homo, thread_num, auto_tuning);
+    else if (algorithm == "parallel_graphflow")
+        return std::make_unique<Parallel_Graphflow>(query_graph, data_graph, max_num_results, print_prep, print_enum, homo, thread_num, auto_tuning);
+    else if (algorithm == "parallel_calig")
+        return std::make_unique<Parallel_CaLiG>(query_graph, data_graph, max_num_results, print_prep, print_enum, homo, thread_num, auto_tuning);
+    else if (algorithm == "parallel_newsp")
+        return std::make_unique<Parallel_NewSP_Adapter>(query_graph, data_graph, max_num_results, print_prep, print_enum, homo, thread_num, auto_tuning);
+    else if (algorithm == "none")
+        return std::make_unique<matching>(query_graph, data_graph, max_num_results, print_prep, print_enum, homo);
+    throw std::invalid_argument("unknown algorithm: " + algorithm);
+}
+
+static bool supported(const std::string& algorithm, const std::string& mode) {
+    static const std::set<std::string> modes = {
+        "batch", "batch2", "batch3", "batch4", "openmp", "queue", "single",
+        "persistent", "taskflow", "batch_all", "versioned", "safe_parallel",
+        "safe_tf", "safe_omp", "safe_tf_outer", "safe_omp_outer",
+        "safe_tf_rescan", "safe_omp_rescan",
+#ifndef PCSM_CPU_ONLY
+        "gpu", "gpu_all", "gpu_bfs", "gpu_bfs_single", "gpu_bfs_versioned",
+#endif
+    };
+    static const std::set<std::string> algorithms = {
+        "graphflow", "turboflux", "symbi", "sj-tree", "iedyn", "none",
+        "parallel_graphflow", "parallel_turboflux", "parallel_symbi",
+        "parallel_calig", "parallel_newsp"
+    };
+    if (!modes.count(mode) || !algorithms.count(algorithm)) return false;
+    if (algorithm == "parallel_newsp")
+        return mode == "versioned" || mode.starts_with("gpu_bfs");
+    if (mode.starts_with("safe_")) return algorithm == "parallel_graphflow";
+    return true;
+}
+
+// The caller forks a fresh child per query. Use its private copy-on-write graph.
 static uint64_t run_one_query(
-    const std::string& query_path,
-    const Graph& pristine_data,
-    const std::vector<InsertUnit>& stream_updates,
+    const std::string& query_path, Graph& data_graph,
     const std::string& algorithm,
     const std::string& update_mode,
     uint max_num_results, bool print_prep, bool print_enum, bool homo,
     size_t thread_num, size_t auto_tuning, uint time_limit,
-    double* search_ms = nullptr)   // out: incremental-matching time only (excl. copy/preproc)
+    const std::vector<std::vector<uint>>& orders, double* search_ms)   // out: incremental-matching time only (excl. copy/preproc)
 {
     Graph query_graph {};
     query_graph.LoadFromFile(query_path);
 
-    // Fresh copy of the data graph for this query (deep copy of vectors — fast,
-    // ~1s for LJ vs ~50s to re-parse from disk).
-    Graph data_graph = pristine_data;
-
-    matching* mm = nullptr;
-    Parallel_Graphflow* pg = nullptr;
-    Parrllel_SymBi* ps = nullptr;
-    Parallel_TurboFlux* pt = nullptr;
-    if (algorithm == "parallel_graphflow")
-        mm = pg = new Parallel_Graphflow(query_graph, data_graph, max_num_results, print_prep, print_enum, homo, thread_num, auto_tuning);
-    else if (algorithm == "parallel_symbi")
-        mm = ps = new Parrllel_SymBi(query_graph, data_graph, max_num_results, print_prep, print_enum, homo, {}, thread_num, auto_tuning);
-    else if (algorithm == "parallel_turboflux")
-        mm = pt = new Parallel_TurboFlux(query_graph, data_graph, max_num_results, print_prep, print_enum, homo, thread_num, auto_tuning);
-    else {
-        std::cout << "[batch] unsupported algorithm for --query-dir: " << algorithm << std::endl;
-        return 0;
-    }
-    (void)pg; (void)ps; (void)pt;
-
+    auto mm = make_matcher(algorithm, query_graph, data_graph, max_num_results, print_prep,
+                           print_enum, homo, thread_num, auto_tuning, orders);
     mm->Preprocessing();
-
-    // Load the (pre-parsed) update stream into this copy.
-    data_graph.updates_vec_ = stream_updates;
 
     size_t num_v = 0, num_e = 0, unsafe = 0, count = 0, pos_last = 0, neg_last = 0;
     std::atomic_bool reach_time_limit{false};
 
     auto run = [&]() {
-        RunUpdates_InterExecutor(data_graph, mm, num_v, num_e, unsafe, count,
+        RunUpdates_InterExecutor(data_graph, mm.get(), num_v, num_e, unsafe, count,
             pos_last, neg_last, reach_time_limit, update_mode, thread_num);
     };
     // Time ONLY the incremental-matching phase (deep copy + preprocessing above
@@ -269,9 +295,9 @@ static uint64_t run_one_query(
     if (search_ms) *search_ms = ms;
 
     uint64_t pos = 0;
-    if (reach_time_limit) { delete mm; return UINT64_MAX; }
+    if (reach_time_limit) return UINT64_MAX;
     size_t p = 0; mm->GetNumPositiveResults(p); pos = p;
-    delete mm;
+
     return pos;
 }
 
@@ -285,8 +311,9 @@ int main(int argc, char *argv[])
     std::string update_mode = "batch3"; // batch, batch2, batch3, batch4, openmp, queue, single
     uint max_num_results = UINT_MAX, time_limit = UINT_MAX, initial_time_limit = UINT_MAX;
     bool print_prep = true, print_enum = false, homo = false, report_initial = true;
-    std::vector<std::vector<uint>> orders;
 
+
+    std::vector<std::vector<uint>> orders;
     size_t thread_num = 6;
 
     size_t auto_tuning = 1;
@@ -325,6 +352,13 @@ int main(int argc, char *argv[])
     }
 #endif
 
+    const bool available = supported(algorithm, update_mode) && thread_num > 0;
+    if (!available) {
+        std::cerr << "UNSUPPORTED algorithm=" << algorithm << " mode=" << update_mode
+                  << " threads=" << thread_num << '\n';
+        if (query_dir.empty()) return 2;
+    }
+
     // ----- Batch mode: --query-dir loads data + stream ONCE, runs all queries -----
     if (!query_dir.empty()) {
         auto t_load = My_Get_Time();
@@ -333,7 +367,7 @@ int main(int argc, char *argv[])
         pristine_data.LoadFromFile(initial_path);
         pristine_data.PrintMetaData();
         pristine_data.LoadUpdateStream(stream_path);
-        std::vector<InsertUnit> stream_updates = pristine_data.updates_vec_;
+
         Print_Time("Load data + stream: ", t_load);
 
         // collect & sort query files
@@ -344,12 +378,20 @@ int main(int argc, char *argv[])
         std::cout << "[batch] " << qfiles.size() << " queries in " << query_dir << std::endl;
 
         FILE* csv = nullptr;
-        if (!csv_out.empty()) { csv = fopen(csv_out.c_str(), "a"); }
+        if (!csv_out.empty()) {
+            csv = fopen(csv_out.c_str(), "a");
+            if (!csv) { perror("csv-out"); return 2; }
+        }
 
         for (size_t i = 0; i < qfiles.size(); i++) {
             auto t_q = My_Get_Time();
             std::string qname = std::filesystem::path(qfiles[i]).filename().string();
 
+            if (!available) {
+                if (csv) fprintf(csv, "%s,%s,UNSUPPORTED,%s,,%zu\n", query_dir.c_str(),
+                                 qname.c_str(), update_mode.c_str(), thread_num);
+                continue;
+            }
             // Crash isolation: run each query in a forked child. A segfault (a
             // few degenerate queries, e.g. disconnected query graphs, hit a
             // pre-existing bug in the search recursion) kills only the child;
@@ -357,15 +399,16 @@ int main(int argc, char *argv[])
             // already-loaded pristine_data via copy-on-write (no re-parse, no
             // eager deep copy). Result is returned through a pipe.
             int pfd[2];
-            if (pipe(pfd) != 0) { perror("pipe"); break; }
+            if (pipe(pfd) != 0) { perror("pipe"); return 2; }
             pid_t pid = fork();
+            if (pid < 0) { perror("fork"); close(pfd[0]); close(pfd[1]); return 2; }
             if (pid == 0) {
                 // ---- child ----
                 close(pfd[0]);
                 double search_ms = 0.0;
-                uint64_t pos = run_one_query(qfiles[i], pristine_data, stream_updates,
+                uint64_t pos = run_one_query(qfiles[i], pristine_data,
                     algorithm, update_mode, max_num_results, false, false, homo,
-                    thread_num, auto_tuning, time_limit, &search_ms);
+                    thread_num, auto_tuning, time_limit, orders, &search_ms);
                 // write "pos search_ms" to the pipe
                 char buf[64];
                 int n = snprintf(buf, sizeof(buf), "%llu %.1f",
@@ -410,11 +453,13 @@ int main(int argc, char *argv[])
             double wall_ms = std::chrono::duration_cast<std::chrono::milliseconds>(
                 My_Get_Time() - t_q).count();
 
-            bool crashed = !killed_by_watchdog && (!WIFEXITED(status) || (rd <= 0));
+            bool crashed = !killed_by_watchdog && (!WIFEXITED(status) || WEXITSTATUS(status) != 0 || rd <= 0);
             uint64_t pos = 0; double search_ms = 0.0;
             if (killed_by_watchdog) { pos = UINT64_MAX; search_ms = (double)time_limit * 1000.0; }
             else if (!crashed) {
-                unsigned long long p = 0; sscanf(buf, "%llu %lf", &p, &search_ms); pos = p;
+                unsigned long long p = 0;
+                crashed = sscanf(buf, "%llu %lf", &p, &search_ms) != 2;
+                pos = p;
             }
             // wall = copy+preproc+search; search_ms = incremental matching only.
             if (crashed)
@@ -440,7 +485,7 @@ int main(int argc, char *argv[])
         }
         if (csv) fclose(csv);
         std::cout << "[batch] done." << std::endl;
-        return 0;
+        return available ? 0 : 2;
     }
 
     // std::cout << "use " << thread_num << " threads for incresemental matching " << std::endl;
@@ -461,54 +506,9 @@ int main(int argc, char *argv[])
     Print_Time("Load Graphs: ", start);
 
     std::cout << "------------ Preprocessing ------------" << std::endl;
-    matching *mm = nullptr;
-
-    //IncIsoMatch *incIsoMatch = nullptr;
-    SJTree *sjtree = nullptr;
-    Graphflow *graphflow = nullptr;
-    TurboFlux *turboflux = nullptr;
-    SymBi *symbi = nullptr;
-    IEDyn *iedyn = nullptr;
-
-    Parrllel_SymBi *parrallel = nullptr;
-    Parallel_TurboFlux *parallel_turboflux = nullptr;
-    Parallel_Graphflow *parallel_graphflow = nullptr;
-    Parallel_CaLiG *parallel_calig = nullptr;
-    
     start = My_Get_Time();
-
-    // Single Thread Version
-    if (algorithm == "sj-tree")
-        mm = sjtree         = new SJTree        (query_graph, data_graph, max_num_results, print_prep, print_enum, homo);
-    else if (algorithm == "graphflow")
-        mm = graphflow      = new Graphflow     (query_graph, data_graph, max_num_results, print_prep, print_enum, homo);
-    else if (algorithm == "turboflux")
-        mm = turboflux      = new TurboFlux     (query_graph, data_graph, max_num_results, print_prep, print_enum, homo);
-    else if (algorithm == "symbi")
-        mm = symbi          = new SymBi         (query_graph, data_graph, max_num_results, print_prep, print_enum, homo, orders);
-    else if (algorithm == "iedyn")
-        mm = iedyn          = new IEDyn         (query_graph, data_graph, max_num_results, print_prep, print_enum, homo);
-
-    // Parallel Version
-    else if (algorithm == "parallel_symbi")
-        mm = parrallel      = new Parrllel_SymBi(query_graph, data_graph, max_num_results, print_prep, print_enum, homo, orders, thread_num, auto_tuning);
-    else if (algorithm == "parallel_turboflux")
-        mm = parallel_turboflux = new Parallel_TurboFlux(query_graph, data_graph, max_num_results, print_prep, print_enum, homo, thread_num, auto_tuning);
-    else if (algorithm == "parallel_graphflow")
-        mm = parallel_graphflow = new Parallel_Graphflow (query_graph, data_graph, max_num_results, print_prep, print_enum, homo, thread_num, auto_tuning);
-    else if (algorithm == "parallel_calig")
-        mm = parallel_calig = new Parallel_CaLiG(query_graph, data_graph, max_num_results, print_prep, print_enum, homo, thread_num, auto_tuning);
-    else if (algorithm == "parallel_newsp")
-        mm = new Parallel_NewSP_Adapter(query_graph, data_graph, max_num_results, print_prep, print_enum, homo, thread_num, auto_tuning);
-    else if (algorithm == "none")
-        mm                  = new matching      (query_graph, data_graph, max_num_results, print_prep, print_enum, homo);
-    else
-    {
-        std::cout << "Unknown algorithm" << std::endl;
-        exit(-1);
-    }
-
-    
+    auto mm = make_matcher(algorithm, query_graph, data_graph, max_num_results, print_prep,
+                           print_enum, homo, thread_num, auto_tuning, orders);
     mm->Preprocessing();
     Print_Time("Preprocessing: ", start);
 
@@ -530,7 +530,7 @@ int main(int argc, char *argv[])
 
         if (reach_time_limit) return 1;
     }
-    
+
 
     {
         // #pragma omp single
@@ -568,38 +568,15 @@ int main(int argc, char *argv[])
 
         try {
             RunUpdates_InterExecutor(
-                data_graph, mm, num_v_updates, num_e_updates, unsafe_updates, count,
+                data_graph, mm.get(), num_v_updates, num_e_updates, unsafe_updates, count,
                 positive_num_results_last, negative_num_results_last, reach_time_limit,
                 update_mode, thread_num);
         } catch (const std::exception& ex) {
             std::cerr << "Update error: " << ex.what() << '\n';
-            delete mm;
+
             return 2;
         }
 
-        // while (!data_graph.updates_.empty() && !reach_time_limit) {
-            // ProcessBatchUpdates(data_graph, mm, num_v_updates, num_e_updates, unsafe_updates, count, 
-            //     positive_num_results_last, negative_num_results_last, reach_time_limit);
-        // }
-
-        // print ms 
-        // Print_Time_Nano_Main("Incremental Matching: ", timer);
-
-        // print ms of matching
-
-        // single
-
-        // auto IncrementalFun = [&]()
-        // {
-            // SingleThreadUpdate(data_graph, mm, num_v_updates, num_e_updates, 
-            //     unsafe_updates, count, positive_num_results_last, negative_num_results_last, reach_time_limit);
-        // };
-            
-            
-
-            // Test if out of time
-            // execute_with_time_limit(IncrementalFun, time_limit, reach_time_limit);
-            
             Print_Time("Incremental Matching: ", start);
 
             std::cout << num_v_updates << " vertex updates.\n";
@@ -622,8 +599,8 @@ int main(int argc, char *argv[])
             std::cout << "\nPeak Virtual Memory: " << mem::getValue() << " KB";
             std::cout << "\n\n----------------- End -----------------" << std::endl;
 
-            //delete ;
-            delete mm;
+
+
 
         }
     }
