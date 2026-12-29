@@ -6,10 +6,11 @@
 
 | 研究问题 | 报告 | 复现 |
 | --- | --- | --- |
+| Safe Update 如何支持 TurboFlux 和 SymBi | [索引、计数与扩展性](safe-update-index/README.md) | [复现步骤](safe-update-index/REPRODUCE.md) |
 | 运行时如何选择搜索内核 | [自适应策略](safe-update-adaptive/README.md) · [按查询规模统计](safe-update-adaptive/TABLES.md) · [回退分析](safe-update-adaptive/FOLLOWUP.md) | [实验步骤](safe-update-adaptive/REPRODUCE.md) |
 | 不同图和查询规模上的基线表现 | [跨数据集对照](safe-update-cross/README.md) | [实验步骤](safe-update-cross/REPRODUCE.md) |
 
-两轮实验覆盖 Amazon、LiveJournal、LSBench 和 Orkut-R。每份报告对应当时的提交、机器、输入与超时设置。部分脚本用 Git 历史版本生成对照代码，复现前请保留相关提交以及各目录之间的相对路径。历史结果不能直接当作当前工作树的实测数据。
+这些实验覆盖 Amazon、LiveJournal、LSBench 和 Orkut-R。每份报告对应当时的提交、机器、输入与超时设置。部分脚本用 Git 历史版本生成对照代码，复现前请保留相关提交以及各目录之间的相对路径。历史结果不能直接当作当前工作树的实测数据。
 
 ## Amazon 专项实验
 

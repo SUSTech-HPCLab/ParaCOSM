@@ -10,7 +10,25 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--export", type=Path)
     parser.add_argument("--dest", type=Path, default=Path(__file__).resolve().parent)
+    parser.add_argument(
+        "--release",
+        action="store_true",
+        help="check the integrated executable on the native sample",
+    )
+    parser.add_argument(
+        "--release-hash",
+        type=Path,
+        default=report.HERE / "qualification/release.sha256",
+    )
     args = parser.parse_args()
+    prefix = "release-" if args.release else ""
+    if args.release:
+        report.COLUMNS = [*report.COLUMNS, "layout", "columns"]
+        expected_hash = args.release_hash.read_text().split()[0]
+        native = {
+            (report.key(r), r["algorithm"], int(r["threads"])): r
+            for r in report.read(args.dest / "after.csv")
+        }
     report.catalog = {
         report.key(r): r for r in report.read(report.MANIFEST / "catalog.csv")
     }
@@ -29,9 +47,10 @@ def main():
         if r["assessment"] == "OK"
     }
     for name in ("byte", "bits"):
+        f = prefix + name
         if args.export:
-            report.export(args.export / name, args.dest / (name + ".csv"))
-        rows = report.read(args.dest / (name + ".csv"))
+            report.export(args.export / f, args.dest / (f + ".csv"))
+        rows = report.read(args.dest / (f + ".csv"))
         print(name, Counter(r["status"] for r in rows))
         for r in rows:
             q = report.key(r)
@@ -39,11 +58,19 @@ def main():
                 assert report.validate(r) == "OK", r
                 assert report.answer(r) == controls.setdefault(q, report.answer(r)), r
             k = (q, r["algorithm"], int(r["threads"]))
+            if args.release:
+                assert r["binary"] == expected_hash and r["layout"] == name
+                assert r["node"] == native[k]["node"]
+                assert r["status"] in {"OK", "TIMEOUT"}
+                if r["status"] == "OK":
+                    assert r["columns"] == name
             slot = name, int(r["rep"])
             assert slot not in data[k]
             data[k][slot] = r
     result, scaling = [], []
-    assert len(data) == 320 and all(len(group) == 4 for group in data.values())
+    assert len(data) == (80 if args.release else 320) and all(
+        len(group) == 4 for group in data.values()
+    )
     for dataset in ("AZ", "LJ", "LS", "OK", "all"):
         for algorithm in ("tf", "sb"):
             queries = {
@@ -119,8 +146,8 @@ def main():
                         round(sum(old) / sum(new), 5) if sum(new) else ""
                     )
                 result.append(row)
-    report.write(args.dest / "packed.csv", result)
-    report.write(args.dest / "packed-scaling.csv", scaling)
+    report.write(args.dest / (prefix + "packed.csv"), result)
+    report.write(args.dest / (prefix + "packed-scaling.csv"), scaling)
 
 
 if __name__ == "__main__":

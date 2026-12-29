@@ -4,7 +4,7 @@
 
 ## 选择运行模式
 
-Safe Update 使用 `-a parallel_graphflow`，要求固定顶点、仅插入边、正线程数和 3–32 个顶点的连通查询。匹配要求单射，不支持打印每个匹配。并行路径还要求插入流无自环。见[可运行的三角形示例](../../README.md)。
+`safe_parallel` 支持 `parallel_graphflow`、`parallel_turboflux` 和 `parallel_symbi`。其余 Safe Update 模式使用 `parallel_graphflow`。要求固定顶点、仅插入边、正线程数和 3–32 个顶点的连通查询。匹配要求单射，不支持打印每个匹配。并行路径还要求插入流无自环。见[可运行的三角形示例](../../README.md)。
 
 | 参数 | 执行方式 |
 | --- | --- |
@@ -12,6 +12,16 @@ Safe Update 使用 `-a parallel_graphflow`，要求固定顶点、仅插入边�
 | `safe_omp`、`safe_tf` | 分别用 OpenMP、Taskflow 做分类和搜索，调用者按输入顺序应用更新 |
 | `safe_omp_outer`、`safe_tf_outer` | 保留分类，使用匹配器默认的单次更新搜索 |
 | `safe_omp_rescan`、`safe_tf_rescan` | 重新扫描最多 160 条的窗口，用于对照分类成本 |
+
+### 索引和可见性
+
+[IndexedMatching](../../matching_executor/indexed_matching.h) 按两端顶点标签和边标签建立有向查询边表。普通模式沿用可变 DCS 和逐次传播。`safe_parallel --report-initial 0` 只准备查询计划，进入增量阶段后再并行建立[候选索引](safe_update/candidates.hpp)。指定初始匹配时还会构造普通索引。
+
+TurboFlux 只沿查询生成树传播，SymBi 沿整个查询 DAG 传播。两者在初始图与所有有效插入的并集上，依次检查父节点和子节点的支持关系。任何前缀中的合法映射都能提供这些支持，因此索引只能用于剪枝。每次搜索仍通过本地回放头检查所有实际边及其标签。没有边版本号。只支持整段已知的插入流。完成后保留查询相关的图更新，不维护可供其他模式接续的动态 DCS。
+
+候选列默认每个顶点占一个字节。可在命令前指定 `PCSM_SAFE_DCS=bits`，将每个角色的候选列按 64 个顶点打包，并跳过被标签或必要边类型排除的顶点。用 `PCSM_SAFE_DCS=byte` 恢复默认。该选项只作用于 TurboFlux 和 SymBi 的 `safe_parallel`，不影响 GraphFlow。输出中的 `columns` 和 `dcs_ms` 分别表示布局和构建时间，见[完整实验和补充样本](../../../../docs/safe-update-index/README.md)。
+
+`batch_all` 在固定顶点插入流上并行分类并按顺序执行匹配。包含其他类型更新时使用原有窗口路径。旧版在最终图上对所有更新枚举会重复计数，不能将历史速度与修复后的数字直接对照。
 
 ## 沿一次并行更新读代码
 

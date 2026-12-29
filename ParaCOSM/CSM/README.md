@@ -37,8 +37,21 @@ cat "$work/data" "$work/updates" > "$work/query"
 ```
 
 Expect `1 positive matches.` and `1 edge updates.` See [input formats](../../data/README.md)
-and [Safe Update modes](core/inter_executor/README.md). Other matchers include
-`parallel_turboflux` and `parallel_symbi`.
+and [Safe Update modes](core/inter_executor/README.md). The example also works with
+`parallel_turboflux` and `parallel_symbi`. In `safe_parallel` the two indexed
+matchers build read-only candidate domains over a known insertion stream.
+Choose `batch3` to exercise their original mutable DCS propagation instead.
+The default candidate layout is `byte`. Prefix the command with
+`PCSM_SAFE_DCS=bits` to use the optional packed candidate filters.
+Keep `--report-initial 0` when measuring incremental matching alone.
+
+Directory runs use the same matcher factory and isolate queries with fork.
+The six CSV columns are directory, query, matches, mode, incremental ms and
+threads. Treat `UNSUPPORTED`, `TIMEOUT` and `CRASH` as missing counts.
+The directory watchdog includes child setup. A single-query incremental
+timeout exits with status 124. Unsupported combinations exit with status 2.
+The NewSP adapter has no ordinary CPU insertion enumerator. The standalone
+NewSP executable has a separate entry point.
 
 ## Test
 

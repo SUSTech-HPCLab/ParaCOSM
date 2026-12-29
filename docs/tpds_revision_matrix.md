@@ -4,6 +4,8 @@
 基线论文：*ParaCOSM: A Parallel Framework for Continuous Subgraph Matching*, ICPP 2025
 代码基线：`e3e0814`
 
+> 下文描述历史实现。自 `6d3b574` 起，CPU 的 `batch_all` 已改为并行分类和按序枚举。旧版重复计数的结果仅作历史记录。新路径见[索引型 Safe Update 评测](safe-update-index/README.md)。
+
 ## 1. 本文档的用途
 
 本文档用于区分以下三类内容：

@@ -27,6 +27,8 @@ def run(node, row, algorithm, t, rep, resident, version):
     assert digest(query) == row['sha256']
     record = dict(row, algorithm=algorithm, threads=t, rep=rep, node=node,
                   binary=binary, resident=opts.resident, mode=opts.mode, limit=opts.limit, cap=opts.seconds)
+    if getattr(opts, 'layout_pair', False):
+        record['layout'] = 'bits' if folder == opts.compare[1] else 'byte'
     if output.exists():
         prior = json.loads(output.read_text())
         assert all(prior[k] == v for k, v in record.items())
@@ -35,6 +37,8 @@ def run(node, row, algorithm, t, rep, resident, version):
     env = {k: v for k, v in os.environ.items() if not k.startswith(('OMP_', 'GOMP_', 'PCSM_'))}
     env.update(OMP_NUM_THREADS=str(t), OMP_DYNAMIC='FALSE', OMP_PROC_BIND='true',
                GOMP_CPU_AFFINITY=' '.join(cpus))
+    if 'layout' in record:
+        env['PCSM_SAFE_DCS'] = record['layout']
     cmd = ['taskset', '-c', ','.join(cpus), exe.resolve(),
            opts.data / 'exp' / (row['ds'] + '.bin'), query,
            str(t), str(opts.limit), str(opts.seconds), opts.mode, algorithm]
@@ -115,7 +119,12 @@ if __name__ == '__main__':
     parser.add_argument('--resident', action='store_true')
     parser.add_argument('--full', action='store_true')
     parser.add_argument('--compare', nargs=2, type=Path, metavar=('BINARY', 'OUTPUT'))
+    parser.add_argument('--layout-pair', action='store_true',
+                        help='use the same executable twice, selecting byte then bits via PCSM_SAFE_DCS')
     opts = parser.parse_args()
+    if opts.layout_pair and (not opts.compare or opts.exe != opts.compare[0]
+                             or opts.output == opts.compare[1] or opts.mode != 'safe_parallel'):
+        parser.error('--layout-pair requires --compare with the same executable and a separate output directory')
     folder = opts.output
     folder.mkdir(exist_ok=True)
     nodes = list(map(int, opts.nodes.split(',')))

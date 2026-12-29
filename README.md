@@ -46,7 +46,10 @@ cmake --build build --target csm -j 8
 ```
 
 See the [build and test guide](ParaCOSM/CSM/README.md) for a runnable example.
-For insertion streams with fixed vertices, use `-a parallel_graphflow -m safe_parallel`.
+For insertion streams with fixed vertices, use `-m safe_parallel --report-initial 0`
+with `-a parallel_graphflow`, `-a parallel_turboflux` or `-a parallel_symbi`.
+See the [indexed Safe Update study](docs/safe-update-index/README.md) for
+the tree and DAG filters and the limits of the comparisons.
 The [Safe Update guide](ParaCOSM/CSM/core/inter_executor/README.md) describes
 the ordered OpenMP and Taskflow modes, the parallel engine and their input limits.
 
