@@ -1,0 +1,17 @@
+Internal ctest changing into directory: /home/haibin/pcsm-index.hxYWa0/gpu
+Test project /home/haibin/pcsm-index.hxYWa0/gpu
+    Start 23: safe_update.parallel_turboflux
+1/4 Test #23: safe_update.parallel_turboflux ........   Passed   10.66 sec
+    Start 24: safe_update.parallel_turboflux_bits
+2/4 Test #24: safe_update.parallel_turboflux_bits ...   Passed   11.11 sec
+    Start 25: safe_update.parallel_symbi
+3/4 Test #25: safe_update.parallel_symbi ............   Passed   10.13 sec
+    Start 26: safe_update.parallel_symbi_bits
+4/4 Test #26: safe_update.parallel_symbi_bits .......   Passed    9.72 sec
+
+100% tests passed, 0 tests failed out of 4
+
+Label Time Summary:
+safe_update    =  41.61 sec*proc (4 tests)
+
+Total Test time (real) =  41.62 sec

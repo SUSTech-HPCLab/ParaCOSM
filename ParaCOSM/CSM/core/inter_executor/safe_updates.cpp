@@ -5,6 +5,8 @@
 #include "safe_update/ordered.hpp"
 #include "safe_update/pipeline.hpp"
 #include <fstream>
+#include <cstdlib>
+#include <string_view>
 
 namespace {
 std::ofstream openTrace() {
@@ -89,9 +91,14 @@ void InterExecutor::SafeUpdates(size_t& edges, size_t& changed, size_t& positive
         if (indexed && !selected.empty()) {
             const auto start = Clock::now();
             CandidateDAG dag(query, rows, indexed->shape);
-            support.roles = dag.build(rows, delta, query, threads);
+            const char* setting = std::getenv("PCSM_SAFE_DCS");
+            const std::string_view columns = setting ? setting : "byte";
+            if (columns != "byte" && columns != "bits")
+                throw std::invalid_argument("PCSM_SAFE_DCS expects byte or bits");
+            support.roles = columns == "bits" ? dag.buildPacked(rows, delta, query, threads)
+                                              : dag.build(rows, delta, query, threads);
             std::cout << "Index shape=" << (indexed->shape == IndexedMatching::Shape::Tree ? "tree" : "dag")
-                      << " dcs_ms=" << elapsedMs(start) << '\n';
+                      << " columns=" << columns << " dcs_ms=" << elapsedMs(start) << '\n';
         }
         if (delta.runs) {
             refine(rows, delta, types, threads, support.roles.get());

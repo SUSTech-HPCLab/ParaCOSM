@@ -56,6 +56,14 @@ def main():
             traces[key(r)].add(fields(r, "q applied changed pos final sha256"))
         print(filename, Counter(r.get("comparison", r["status"]) for r in records))
     assert all(len(values) == 1 for values in traces.values())
+    integrated = read(HERE / "integration.csv")
+    slots = set(product(first.values(), ("tf", "sb"), TEAMS, ("byte", "bits")))
+    assert len(integrated) == len(slots) == 160
+    for r in integrated:
+        slots.remove((key(r), r["algorithm"], int(r["threads"]), r["layout"]))
+        assert r["status"] == "OK"
+        assert fields(r, "q applied changed pos final sha256") in traces[key(r)]
+    print("Integrated layout checks", len(integrated))
     print("Trace groups with a result", len(traces), "of", len(first))
     print("Confirmed singletons", len(singletons))
     assert all(r["assessment"] in {"TIMEOUT", "UNVERIFIED", "OK"} for r in primary)

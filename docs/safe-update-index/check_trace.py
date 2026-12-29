@@ -10,10 +10,13 @@ import subprocess
 from tempfile import TemporaryDirectory
 
 
-def check(exe, data, r, threads, algo, path, mode="safe_parallel", node=0):
+def check(exe, data, r, threads, algo, path, mode="safe_parallel", node=0, layout=None):
     query = data / r["path"]
     assert hashlib.sha256(query.read_bytes()).hexdigest() == r["sha256"]
     cpus = [str((node + i // 16) * 48 + 2 * (i % 16)) for i in range(threads)]
+    if layout:
+        # The integration run uses the spare eight cores of each socket.
+        cpus = [str((node + i // 8) * 48 + 32 + 2 * (i % 8)) for i in range(threads)]
     env = dict(
         os.environ,
         PCSM_SAFE_VERIFY="1",
@@ -23,6 +26,9 @@ def check(exe, data, r, threads, algo, path, mode="safe_parallel", node=0):
         OMP_PROC_BIND="true",
         GOMP_CPU_AFFINITY=" ".join(cpus),
     )
+    if layout:
+        env.pop("PCSM_SAFE_VERIFY")
+        env["PCSM_SAFE_DCS"] = layout
     cmd = [
         "taskset",
         "-c",
@@ -56,6 +62,8 @@ def check(exe, data, r, threads, algo, path, mode="safe_parallel", node=0):
     assert int(summary["edges"]) == 4096 and int(summary["neg"]) == 0
     if mode == "safe_parallel":
         assert len(lines) == int(summary["applied"])
+        if layout and lines:
+            assert summary["columns"] == layout
     previous = -1
     total = changed = 0
     for index, hits, neg in lines:

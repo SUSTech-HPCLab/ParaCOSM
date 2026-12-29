@@ -58,4 +58,6 @@ set_tests_properties(safe_update.incremental_counts PROPERTIES LABELS safe_updat
 
 foreach(algorithm IN ITEMS parallel_turboflux parallel_symbi)
     add_safe_update_test(${algorithm} safe_parallel ${algorithm})
+    add_safe_update_test(${algorithm}_bits safe_parallel ${algorithm})
+    set_property(TEST safe_update.${algorithm}_bits APPEND PROPERTY ENVIRONMENT PCSM_SAFE_DCS=bits)
 endforeach()

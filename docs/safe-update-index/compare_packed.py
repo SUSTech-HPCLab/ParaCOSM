@@ -42,10 +42,45 @@ def main():
             slot = name, int(r["rep"])
             assert slot not in data[k]
             data[k][slot] = r
-    result = []
+    result, scaling = [], []
     assert len(data) == 320 and all(len(group) == 4 for group in data.values())
     for dataset in ("AZ", "LJ", "LS", "OK", "all"):
         for algorithm in ("tf", "sb"):
+            queries = {
+                q for q, a, _ in data if a == algorithm and dataset in ("all", q[0])
+            }
+            complete = [
+                q
+                for q in sorted(queries)
+                if all(
+                    r["status"] == "OK"
+                    for t in report.TEAMS
+                    for r in data[q, algorithm, t].values()
+                )
+            ]
+            scale = dict(
+                ds=dataset, algorithm=algorithm, attempted=len(queries), n=len(complete)
+            )
+            for name in ("byte", "bits"):
+                times = {
+                    t: [
+                        sum(float(data[q, algorithm, t][name, i]["ms"]) for i in (0, 1))
+                        / 2
+                        for q in complete
+                    ]
+                    for t in report.TEAMS
+                }
+                for t in report.TEAMS:
+                    scale[f"{name}_ms_{t}"] = (
+                        round(sum(times[t]) / len(complete), 5) if complete else ""
+                    )
+                scale[name + "_faster32"] = sum(
+                    x > y for x, y in zip(times[16], times[32])
+                )
+                scale[name + "_speed"] = (
+                    round(sum(times[16]) / sum(times[32]), 5) if complete else ""
+                )
+            scaling.append(scale)
             for t in report.TEAMS:
                 groups = [
                     g
@@ -85,6 +120,7 @@ def main():
                     )
                 result.append(row)
     report.write(args.dest / "packed.csv", result)
+    report.write(args.dest / "packed-scaling.csv", scaling)
 
 
 if __name__ == "__main__":

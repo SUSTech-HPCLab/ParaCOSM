@@ -67,7 +67,8 @@ def case(root, exe, query, labels, qlabels, seed, cycle, duplicates=False,
             text=True, timeout=30, env=dict(os.environ, PCSM_SAFE_TRACE=str(trace)))
         if algorithm != 'parallel_graphflow' and changes:
             shape = 'tree' if algorithm == 'parallel_turboflux' else 'dag'
-            assert f'Index shape={shape} ' in log, log
+            layout = os.environ.get('PCSM_SAFE_DCS', 'byte')
+            assert f'Index shape={shape} columns={layout} ' in log, log
         assert trace.read_text().splitlines() == expected, (seed, threads, cap, log)
         assert f'{count} positive matches.' in log.splitlines()
         assert 'algorithm=' + ('cycle' if cycle else 'dfs') in log
@@ -92,4 +93,10 @@ if __name__ == '__main__':
             case(root, exe, q, qlabels+[0, 1, 2, 20 if seed == 7 else 1], qlabels, seed, False, True, algorithm)
         # Multiple chunks, many shared endpoints, one leaf, reversed duplicates.
         case(root, exe, {(0, 1): 0, (1, 2): 0}, [0]*22, [0]*3, 42, False, True, algorithm)
-    print('PASS 60 parallel checks against exhaustive prefix counts')
+
+        # Cross a 64-bit column boundary with an incomplete final word.
+        if algorithm != 'parallel_graphflow':
+            case(root, exe, {(0, 1): 0, (1, 2): 0}, [0, 1, 2] + [3]*61 + [0, 1, 2],
+                 [0, 1, 2], 52, False, True, algorithm)
+    checks = 60 if algorithm == "parallel_graphflow" else 64
+    print(f'PASS {checks} parallel checks against exhaustive prefix counts')
