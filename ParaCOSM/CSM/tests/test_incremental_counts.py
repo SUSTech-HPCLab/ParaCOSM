@@ -19,7 +19,7 @@ def check(exe, root, threads):
         (ab+bc+ac, ac, 0),
     ]
     for algo in ('graphflow', 'turboflux', 'symbi', 'calig', 'newsp'):
-        for mode in ('single', 'batch3', 'batch_all', 'directory', 'bad_mode'):
+        for mode in ('single', 'batch3', 'batch_all', 'batch', 'batch2', 'queue', 'openmp', 'directory', 'bad_mode'):
             for i, (base, stream, expected) in enumerate(fixtures):
                 if i and mode in ('directory', 'bad_mode'):
                     break
@@ -47,7 +47,25 @@ def check(exe, root, threads):
                     assert f'{expected} positive matches.' in p.stdout.splitlines(), detail
 
 
+def check_windows(exe, root, threads):
+    # Only the last edge completes the query. Put it after the longest queue
+    # tile and after many partly filled classification windows.
+    base = "v 0 0\nv 1 1\nv 2 2\ne 0 1 0\ne 1 2 0\n"
+    close = "e 0 2 0\n"
+    (root / 'data').write_text(base)
+    (root / 'query').write_text(base + close)
+    (root / 'updates').write_text("e 0 1 1\n" * 10000 + close)
+    for mode in ('queue', 'batch', 'batch2', 'openmp'):
+        cmd = [exe, '-d', root / 'data', '-u', root / 'updates', '-q', root / 'query',
+               '-a', 'parallel_symbi', '-m', mode, '-t', str(threads),
+               '--report-initial', '0', '--auto-tuning', '0']
+        p = subprocess.run(cmd, text=True, capture_output=True, timeout=20, check=True)
+        for line in ('1 positive matches.', '1 unsafe updates.', '10001 edge updates.'):
+            assert line in p.stdout.splitlines(), (mode, line, p.stdout)
+
+
 if __name__ == '__main__':
     for threads in (16, 32):
         with TemporaryDirectory() as temp:
             check(sys.argv[1], Path(temp), threads)
+            check_windows(sys.argv[1], Path(temp), threads)

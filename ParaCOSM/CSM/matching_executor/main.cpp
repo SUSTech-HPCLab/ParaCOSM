@@ -56,11 +56,11 @@ inline void RunUpdates_InterExecutor(Graph& data_graph, matching* mm, size_t& nu
     } else if (update_mode == "batch") {
         executor.BatchUpdates(
             num_v_updates, num_e_updates, unsafe_updates, count,
-            positive_num_results_last, negative_num_results_last, reach_time_limit);
+            positive_num_results_last, negative_num_results_last, reach_time_limit, num_threads);
     } else if (update_mode == "batch2") {
         executor.BatchUpdates2(
             num_v_updates, num_e_updates, unsafe_updates, count,
-            positive_num_results_last, negative_num_results_last, reach_time_limit);
+            positive_num_results_last, negative_num_results_last, reach_time_limit, num_threads);
     } else if (update_mode == "batch3") {
         executor.BatchUpdates3(
             num_v_updates, num_e_updates, unsafe_updates, count,
@@ -72,11 +72,11 @@ inline void RunUpdates_InterExecutor(Graph& data_graph, matching* mm, size_t& nu
     } else if (update_mode == "openmp") {
         executor.BatchUpdates_OpenMP(
             num_v_updates, num_e_updates, unsafe_updates, count,
-            positive_num_results_last, negative_num_results_last, reach_time_limit);
+            positive_num_results_last, negative_num_results_last, reach_time_limit, num_threads);
     } else if (update_mode == "queue") {
         executor.ProcessBatchUpdatesQueue(
             num_v_updates, num_e_updates, unsafe_updates, count,
-            positive_num_results_last, negative_num_results_last, reach_time_limit);
+            positive_num_results_last, negative_num_results_last, reach_time_limit, num_threads);
     } else if (update_mode == "single") {
         executor.SingleThreadUpdate(
             num_v_updates, num_e_updates, unsafe_updates, count,

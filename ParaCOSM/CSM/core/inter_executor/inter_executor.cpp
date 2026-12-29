@@ -1,4 +1,5 @@
 #include <algorithm>
+#include <span>
 #include <cstdlib>
 #include <vector>
 #include <atomic>
@@ -23,414 +24,54 @@
 InterExecutor::InterExecutor(Graph& data_graph, matching* matching_instance)
     : data_graph_(data_graph), matching_instance_(matching_instance) {}
 
-/**
- * BatchUpdates
- *
- * Windowed classification over a large batch popped from the queue `data_graph_.updates_`.
- * The method classifies edges in parallel using OpenMP, finds the earliest unsafe index
- * within each sliding window, then applies the corresponding window of edge insertions.
- *
- * Parameters:
- * - num_v_updates: cumulative counter of vertex updates (not incremented here; only edges handled)
- * - num_e_updates: cumulative counter of edge updates (incremented by per-item counters)
- * - unsafe_updates: increments when applying a window changes the result counters
- * - count: external total update counter (not modified here)
- * - positive_num_results_last / negative_num_results_last: previous result counters to detect changes
- * - reach_time_limit: stop early if set to true
- *
- * Concurrency:
- * - Uses OpenMP parallel regions for classification and window application.
- * - Shares `safe` and `idx_update` across threads; uses critical sections when updating them.
- */
-void InterExecutor::BatchUpdates(
-    size_t& num_v_updates,
-    size_t& num_e_updates,
-    size_t& unsafe_updates,
-    size_t& count,
-    size_t& positive_num_results_last,
-    size_t& negative_num_results_last,
-    std::atomic_bool& reach_time_limit
-) {
-    const size_t batch_size = 80000;
-    const size_t sliding_widow_size = 200;
-    const size_t classify_threads = 8;
-
-    std::vector<InsertUnit> batch_updates;
-    batch_updates.reserve(batch_size);
-
-    std::vector<bool> is_safes(batch_size, false);
-    std::vector<size_t> num_e_update_vec(batch_size, 0ul);
-
-    bool safe = true;
-    size_t idx_update = batch_size + 5;
-    size_t main_size = batch_size / sliding_widow_size;
-
-    while (!data_graph_.updates_.empty() && !reach_time_limit) {
-        batch_updates.clear();
-        is_safes.assign(batch_size, false);
-        num_e_update_vec.assign(batch_size, 0ul);
-
-        size_t actual_threads = std::min(classify_threads, sliding_widow_size);
-
-        #pragma omp parallel num_threads(actual_threads + 1) shared(safe, idx_update)
-        {
-            #pragma omp single
-            {
-                for (size_t i = 0; i < batch_size && !data_graph_.updates_.empty(); ++i) {
-                    batch_updates.push_back(data_graph_.updates_.front());
-                    data_graph_.updates_.pop();
-                }
+// Each worker owns a byte. Classifying a tile with a vertex change can
+// observe a label before it exists, so process mixed tiles in input order.
+void InterExecutor::ProcessWindows(size_t width, size_t threads, bool from_queue,
+                                   size_t& vertices, size_t& edges, size_t& changes,
+                                   size_t& positive, size_t& negative, std::atomic_bool& stop) {
+    auto& queue = data_graph_.updates_;
+    const auto& stream = data_graph_.updates_vec_;
+    std::vector<InsertUnit> buffer;
+    if (from_queue) buffer.reserve(width);
+    std::vector<uint8_t> apply(width);
+    size_t cursor = 0;
+    while (!stop && (from_queue ? !queue.empty() : cursor < stream.size())) {
+        std::span<const InsertUnit> window;
+        if (from_queue) {
+            buffer.clear();
+            while (buffer.size() < width && !queue.empty()) {
+                buffer.push_back(queue.front());
+                queue.pop();
             }
-
-            for (size_t local_batch = 0; local_batch < main_size; ++local_batch) {
-                #pragma omp for
-                for (size_t local_window = 0; local_window < sliding_widow_size; ++local_window) {
-                    size_t cnt = local_batch * sliding_widow_size + local_window;
-                    if (cnt >= batch_updates.size()) {
-                        continue;
-                    }
-
-                    const auto& insert = batch_updates[cnt];
-                    if (insert.type == 'e' && insert.is_add) {
-                        is_safes[cnt] = matching_instance_->Classify(insert.id1, insert.id2, insert.label);
-                        num_e_update_vec[cnt]++;
-
-                        if (!is_safes[cnt]) {
-                            #pragma omp critical
-                            {
-                                safe = false;
-                                if (idx_update >= cnt) {
-                                    idx_update = cnt;
-                                }
-                            }
-                            #pragma omp cancel for
-                        }
-                    }
-                }
-
-                #pragma omp barrier
-
-                #pragma omp single
-                {
-                    if (!safe) {
-                        for (size_t i = 0; i < sliding_widow_size; i++) {
-                            if (i < batch_updates.size()) {
-                                const auto& insert = batch_updates[local_batch * sliding_widow_size + i];
-                                matching_instance_->AddEdge(insert.id1, insert.id2, insert.label);
-                            }
-                        }
-                    }
-                }
-            }
-        }
-
-        for (size_t i = 0; i < num_e_update_vec.size(); i++) {
-            num_e_updates += num_e_update_vec[i];
-        }
-    }
-}
-
-/**
- * BatchUpdates2
- *
- * Queue-based smaller batch processing. Pulls up to `batch_size` updates from
- * `data_graph_.updates_`, classifies edges in parallel, and if an unsafe update is found,
- * applies all subsequent edge insertions in order. Tracks changes in result counters
- * to attribute "unsafe" updates.
- *
- * Parameters:
- * - num_v_updates: cumulative counter of vertex updates (not incremented here)
- * - num_e_updates: cumulative counter of edge updates (incremented when popping from queue)
- * - unsafe_updates: increments when results change after applying updates
- * - count: external total update counter (not modified here)
- * - positive_num_results_last / negative_num_results_last: previous result counters to detect changes
- * - reach_time_limit: stop early if set to true
- *
- * Concurrency:
- * - Uses OpenMP with a single section to pull from the queue and a for-section to classify.
- * - `safe` and `idx_update` are shared and guarded as needed.
- */
-void InterExecutor::BatchUpdates2(
-    size_t& num_v_updates,
-    size_t& num_e_updates,
-    size_t& unsafe_updates,
-    size_t& count,
-    size_t& positive_num_results_last,
-    size_t& negative_num_results_last,
-    std::atomic_bool& reach_time_limit
-) {
-    const size_t batch_size = 400;
-    const size_t classify_threads = 16;
-
-    std::vector<InsertUnit> batch_updates;
-    batch_updates.reserve(batch_size);
-    size_t idx_update = batch_size + 5;
-    std::vector<bool> is_safes(batch_size, false);
-    bool safe = true;
-    std::vector<size_t> num_e_update_vec(batch_size, 0ul);
-
-    while (!data_graph_.updates_.empty() && !reach_time_limit) {
-        batch_updates.clear();
-        safe = true;
-        is_safes.assign(batch_size, false);
-        num_e_update_vec.assign(batch_size, 0ul);
-
-        size_t actual_threads = std::min(classify_threads, batch_updates.size());
-
-        #pragma omp parallel num_threads(actual_threads + 1) shared(safe, idx_update)
-        {
-            #pragma omp single
-            {
-                // get from queue
-                for (size_t i = 0; i < batch_size && !data_graph_.updates_.empty(); ++i) {
-                    batch_updates.push_back(data_graph_.updates_.front());
-                    data_graph_.updates_.pop();
-                    num_e_updates++;
-                }
-            }
-
-            #pragma omp for
-            for (size_t cnt = 0; cnt < batch_updates.size(); cnt++) {
-                if (!safe) {
-                    continue;
-                }
-
-                const auto& insert = batch_updates[cnt];
-                if (insert.type == 'e' && insert.is_add) {
-                    is_safes[cnt] = matching_instance_->Classify(insert.id1, insert.id2, insert.label);
-                    if (!is_safes[cnt]) {
-                        #pragma omp critical
-                        {
-                            safe = false;
-                            if (idx_update > cnt) {
-                                idx_update = cnt;
-                            }
-                        }
-                    }
-                }
-            }
-        }
-
-        if (!safe) {
-            for (size_t i = idx_update; i < batch_updates.size(); i++) {
-                const auto& insert = batch_updates[i];
-                matching_instance_->AddEdge(insert.id1, insert.id2, insert.label);
-
-                size_t positive_num_results_cur = 0ul, negative_num_results_cur = 0ul;
-                matching_instance_->GetNumPositiveResults(positive_num_results_cur);
-                matching_instance_->GetNumNegativeResults(negative_num_results_cur);
-                if (positive_num_results_cur != positive_num_results_last ||
-                    negative_num_results_cur != negative_num_results_last) {
-                    positive_num_results_last = positive_num_results_cur;
-                    negative_num_results_last = negative_num_results_cur;
-
-                    unsafe_updates++;
-                }
-            }
-        }
-    }
-}
-
-/**
- * BatchUpdates_OpenMP
- *
- * OpenMP-based sliding window over updates_vec_ (vector form). Classifies updates within a
- * fixed-size window; if an unsafe update is found, apply it immediately; otherwise skip the window.
- */
-void InterExecutor::BatchUpdates_OpenMP(
-    size_t& num_v_updates,
-    size_t& num_e_updates,
-    size_t& unsafe_updates,
-    size_t& count,
-    size_t& positive_num_results_last,
-    size_t& negative_num_results_last,
-    std::atomic_bool& reach_time_limit
-) {
-    size_t sliding_window_base = 0;
-    const size_t window_size = 160;
-    const size_t update_size = data_graph_.updates_vec_.size();
-
-    std::vector<bool> update_safes(window_size + 1, false);
-    size_t min_safe = window_size + 10;
-    bool is_safes = true;
-
-    while (sliding_window_base < update_size) {
-        is_safes = true;
-        min_safe = window_size + 10;
-
-        #pragma omp parallel for num_threads(4)
-        for (size_t i = 0; i < window_size; i++) {
-            if (i + sliding_window_base >= update_size) {
-                continue;
-            }
-            const auto& insert = data_graph_.updates_vec_[i + sliding_window_base];
-
-            if (insert.type == 'e' && insert.is_add) {
-                update_safes[i] = matching_instance_->Classify(insert.id1, insert.id2, insert.label);
-
-                if (!update_safes[i]) {
-                    #pragma omp critical
-                    {
-                        is_safes = false;
-                        if (min_safe > i) {
-                            min_safe = i;
-                        }
-                    }
-                }
-            } else if (insert.type == 'v' && insert.is_add) {
-                matching_instance_->AddVertex(insert.id1, insert.label);
-            } else if (insert.type == 'v' && !insert.is_add) {
-                #pragma omp critical
-                {
-                    is_safes = false;
-                    if (min_safe > i) {
-                        min_safe = i;
-                    }
-                }
-            } else if (insert.type == 'e' && !insert.is_add) {
-                update_safes[i] = matching_instance_->Classify(insert.id1, insert.id2, insert.label);
-                if (!update_safes[i]) {
-                    #pragma omp critical
-                    {
-                        is_safes = false;
-                        if (min_safe > i) {
-                            min_safe = i;
-                        }
-                    }
-                }
-            }
-        }
-
-        if (!is_safes) {
-            const auto& insert_unsafe = data_graph_.updates_vec_[min_safe + sliding_window_base];
-
-            if (insert_unsafe.type == 'e' && insert_unsafe.is_add) {
-                matching_instance_->AddEdge(insert_unsafe.id1, insert_unsafe.id2, insert_unsafe.label);
-            } else if (insert_unsafe.type == 'e' && !insert_unsafe.is_add) {
-                matching_instance_->RemoveEdge(insert_unsafe.id1, insert_unsafe.id2);
-            } else if (insert_unsafe.type == 'v' && !insert_unsafe.is_add) {
-                matching_instance_->RemoveVertex(insert_unsafe.id1);
-            }
-
-            sliding_window_base += min_safe + 1;
-            num_e_updates += min_safe + 1;
-
-            size_t positive_num_results_cur = 0ul, negative_num_results_cur = 0ul;
-            matching_instance_->GetNumPositiveResults(positive_num_results_cur);
-            matching_instance_->GetNumNegativeResults(negative_num_results_cur);
-            if (positive_num_results_cur != positive_num_results_last ||
-                negative_num_results_cur != negative_num_results_last) {
-                positive_num_results_last = positive_num_results_cur;
-                negative_num_results_last = negative_num_results_cur;
-
-                unsafe_updates++;
-            }
+            window = buffer;
         } else {
-            const auto consumed = std::min<size_t>(window_size, update_size - sliding_window_base);
-            sliding_window_base += consumed;
-            num_e_updates += consumed;
+            const auto n = std::min(width, stream.size() - cursor);
+            window = std::span(stream).subspan(cursor, n);
+            cursor += n;
         }
 
-        // if ((update_size - sliding_window_base) % (update_size / 10) < (window_size - 1)) {
-        //     std::cout << "update progress: " << (sliding_window_base) * 100 / update_size << "%" << std::endl;
-        // }
-    }
-}
-
-/**
- * ProcessBatchUpdatesQueue
- *
- * Port of the free function ProcessBatchUpdates: pull a medium-size batch from the queue,
- * classify updates in parallel, and if any unsafe edge is found, apply the whole batch of
- * edge insertions in order. Also applies vertex add/remove immediately.
- */
-void InterExecutor::ProcessBatchUpdatesQueue(
-    size_t& num_v_updates,
-    size_t& num_e_updates,
-    size_t& unsafe_updates,
-    size_t& count,
-    size_t& positive_num_results_last,
-    size_t& negative_num_results_last,
-    std::atomic_bool& reach_time_limit
-) {
-    const size_t batch_size = 10000;
-    const size_t classify_threads = 8;
-
-    std::vector<InsertUnit> batch_updates;
-    batch_updates.reserve(batch_size);
-
-    std::vector<bool> is_safes(batch_size, false);
-    std::vector<size_t> num_e_update_vec(batch_size, 0ul);
-
-    bool safe = true;
-    size_t idx_update = batch_size + 5;
-
-    size_t actual_threads = std::min(classify_threads, batch_updates.size());
-
-    #pragma omp parallel num_threads(actual_threads + 1) shared(safe, idx_update)
-    {
-        #pragma omp single
-        {
-            for (size_t i = 0; i < batch_size && !data_graph_.updates_.empty(); ++i) {
-                batch_updates.push_back(data_graph_.updates_.front());
-                data_graph_.updates_.pop();
-            }
+        const bool insertions = std::all_of(window.begin(), window.end(),
+            [](const auto& u) { return u.type == 'e' && u.is_add; });
+        if (insertions) {
+            const auto team = std::min(threads, window.size());
+#pragma omp parallel for num_threads(team) schedule(static) if(team > 1)
+            for (size_t i = 0; i < window.size(); ++i)
+                apply[i] = !IsUpdateSafe(window[i]);
         }
-
-        #pragma omp for
-        for (size_t cnt = 0; cnt < batch_updates.size(); cnt++) {
-            const auto& insert = batch_updates[cnt];
-            if (insert.type == 'e' && insert.is_add) {
-                is_safes[cnt] = matching_instance_->Classify(insert.id1, insert.id2, insert.label);
-                num_e_update_vec[cnt]++;
-                if (!is_safes[cnt]) {
-                    #pragma omp critical
-                    {
-                        safe = false;
-                        if (idx_update >= cnt) {
-                            idx_update = cnt;
-                        }
-                    }
-                }
-            }
-            if (insert.type == 'v' && insert.is_add) {
-                matching_instance_->AddVertex(insert.id1, insert.label);
-            } else if (insert.type == 'v' && !insert.is_add) {
-                matching_instance_->RemoveVertex(insert.id1);
-            } else if (insert.type == 'e' && !insert.is_add) {
-                is_safes[cnt] = matching_instance_->Classify(insert.id1, insert.id2, insert.label);
-                num_e_update_vec[cnt]++;
-                if (!is_safes[cnt]) {
-                    #pragma omp critical
-                    {
-                        safe = false;
-                        if (idx_update >= cnt) {
-                            idx_update = cnt;
-                        }
-                    }
-                }
-            }
+        for (size_t i = 0; i < window.size() && !stop; ++i) {
+            const auto& u = window[i];
+            if (u.type == 'v') ++vertices;
+            else ++edges;
+            if (insertions && !apply[i]) continue;
+            if (u.type == 'v' && u.is_add) matching_instance_->AddVertex(u.id1, u.label);
+            else ApplyUnsafeUpdate(u);
+            size_t pos, neg;
+            matching_instance_->GetNumPositiveResults(pos);
+            matching_instance_->GetNumNegativeResults(neg);
+            changes += pos != positive || neg != negative;
+            positive = pos;
+            negative = neg;
         }
-    }
-
-    if (!safe) {
-        size_t unsafe_start = idx_update;
-        for (size_t i = unsafe_start; i < batch_updates.size(); i++) {
-            const auto& insert = batch_updates[i];
-            if (insert.type == 'e' && insert.is_add) {
-                matching_instance_->AddEdge(insert.id1, insert.id2, insert.label);
-            } else if (insert.type == 'e' && !insert.is_add) {
-                matching_instance_->RemoveEdge(insert.id1, insert.id2);
-            } else if (insert.type == 'v' && insert.is_add) {
-                matching_instance_->AddVertex(insert.id1, insert.label);
-            } else if (insert.type == 'v' && !insert.is_add) {
-                matching_instance_->RemoveVertex(insert.id1);
-            }
-        }
-    }
-
-    for (size_t i = 0; i < num_e_update_vec.size(); i++) {
-        num_e_updates += num_e_update_vec[i];
     }
 }
 

@@ -41,6 +41,9 @@ private:
 
     // Configuration constants
     static constexpr size_t DEFAULT_WINDOW_SIZE = 16;
+    void ProcessWindows(size_t width, size_t threads, bool from_queue,
+                        size_t& vertices, size_t& edges, size_t& changes,
+                        size_t& positive, size_t& negative, std::atomic_bool& stop);
     
 public:
     /**
@@ -130,57 +133,35 @@ public:
         );
     }
 
-    /**
-     * @brief Batch processing strategy 2 (queue-based), ported from free function BatchUpdates2
-     */
+    // Preserve queue versus vector consumption and the legacy window sizes.
+    // Callers can override the classification team with the requested budget.
     void BatchUpdates2(
-        size_t& num_v_updates,
-        size_t& num_e_updates,
-        size_t& unsafe_updates,
-        size_t& count,
-        size_t& positive_num_results_last,
-        size_t& negative_num_results_last,
-        std::atomic_bool& reach_time_limit
-    );
+        size_t& vertices, size_t& edges, size_t& changes, size_t& /*count*/,
+        size_t& positive, size_t& negative, std::atomic_bool& stop, size_t threads = 16
+    ) {
+        ProcessWindows(400, threads, true, vertices, edges, changes, positive, negative, stop);
+    }
 
-    /**
-     * @brief Batch processing strategy 1 (windowed classification), ported from free function BatchUpdates
-     */
     void BatchUpdates(
-        size_t& num_v_updates,
-        size_t& num_e_updates,
-        size_t& unsafe_updates,
-        size_t& count,
-        size_t& positive_num_results_last,
-        size_t& negative_num_results_last,
-        std::atomic_bool& reach_time_limit
-    );
+        size_t& vertices, size_t& edges, size_t& changes, size_t& /*count*/,
+        size_t& positive, size_t& negative, std::atomic_bool& stop, size_t threads = 8
+    ) {
+        ProcessWindows(200, threads, true, vertices, edges, changes, positive, negative, stop);
+    }
 
-    /**
-     * @brief OpenMP windowed processing over `updates_vec_` (port of BatchUpdates_OpenMP)
-     */
     void BatchUpdates_OpenMP(
-        size_t& num_v_updates,
-        size_t& num_e_updates,
-        size_t& unsafe_updates,
-        size_t& count,
-        size_t& positive_num_results_last,
-        size_t& negative_num_results_last,
-        std::atomic_bool& reach_time_limit
-    );
+        size_t& vertices, size_t& edges, size_t& changes, size_t& /*count*/,
+        size_t& positive, size_t& negative, std::atomic_bool& stop, size_t threads = 4
+    ) {
+        ProcessWindows(160, threads, false, vertices, edges, changes, positive, negative, stop);
+    }
 
-    /**
-     * @brief Queue-based batch processing (port of free function ProcessBatchUpdates)
-     */
     void ProcessBatchUpdatesQueue(
-        size_t& num_v_updates,
-        size_t& num_e_updates,
-        size_t& unsafe_updates,
-        size_t& count,
-        size_t& positive_num_results_last,
-        size_t& negative_num_results_last,
-        std::atomic_bool& reach_time_limit
-    );
+        size_t& vertices, size_t& edges, size_t& changes, size_t& /*count*/,
+        size_t& positive, size_t& negative, std::atomic_bool& stop, size_t threads = 8
+    ) {
+        ProcessWindows(10000, threads, true, vertices, edges, changes, positive, negative, stop);
+    }
 
     /**
      * @brief Single-threaded update application (port of SingleThreadUpdate)
