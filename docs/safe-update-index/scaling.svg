@@ -1,0 +1,200 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1050" height="812" viewBox="0 0 1050 812">
+<title>16 to 32 thread scaling by query size</title>
+<rect width="1050" height="812" fill="white"/>
+<g font-family="system-ui, sans-serif" fill="#1b3040">
+<text x="24" y="41" font-size="27" font-weight="700" text-anchor="start" fill="#1b3040">Safe Update   /   16 → 32 threads</text>
+<text x="24" y="71" font-size="16" font-weight="400" text-anchor="start" fill="#1b3040">Incremental time ratio   ·   above 1× favors 32 threads   ·   orange indicates slowdown</text>
+<text x="280" y="110" font-size="17" font-weight="600" text-anchor="middle" fill="#1b3040">6</text>
+<text x="414" y="110" font-size="17" font-weight="600" text-anchor="middle" fill="#1b3040">7</text>
+<text x="548" y="110" font-size="17" font-weight="600" text-anchor="middle" fill="#1b3040">8</text>
+<text x="682" y="110" font-size="17" font-weight="600" text-anchor="middle" fill="#1b3040">9</text>
+<text x="816" y="110" font-size="17" font-weight="600" text-anchor="middle" fill="#1b3040">10</text>
+<text x="950" y="110" font-size="17" font-weight="600" text-anchor="middle" fill="#1b3040">All sizes</text>
+<text x="24" y="110" font-size="16" font-weight="600" text-anchor="start" fill="#1b3040">Query vertices</text>
+<text x="24" y="143" font-size="18" font-weight="700" text-anchor="start" fill="#1b3040">Amazon</text>
+<text x="280" y="142" font-size="14" font-weight="500" text-anchor="middle" fill="#576777">90 / 90</text>
+<text x="24" y="174" font-size="16" font-weight="500" text-anchor="start" fill="#1b3040">TurboFlux</text>
+<rect x="216" y="150" width="128" height="35" rx="5" fill="#bde6da"/>
+<text x="280" y="174" font-size="17" font-weight="500" text-anchor="middle" fill="#114c43">1.37×</text>
+<text x="24" y="213" font-size="16" font-weight="500" text-anchor="start" fill="#1b3040">SymBi</text>
+<rect x="216" y="189" width="128" height="35" rx="5" fill="#bde6da"/>
+<text x="280" y="213" font-size="17" font-weight="500" text-anchor="middle" fill="#114c43">1.37×</text>
+<text x="24" y="252" font-size="16" font-weight="500" text-anchor="start" fill="#1b3040">GraphFlow</text>
+<rect x="216" y="228" width="128" height="35" rx="5" fill="#bde6da"/>
+<text x="280" y="252" font-size="17" font-weight="500" text-anchor="middle" fill="#114c43">1.37×</text>
+<text x="414" y="142" font-size="14" font-weight="500" text-anchor="middle" fill="#576777">90 / 90</text>
+<rect x="350" y="150" width="128" height="35" rx="5" fill="#bde6da"/>
+<text x="414" y="174" font-size="17" font-weight="500" text-anchor="middle" fill="#114c43">1.39×</text>
+<rect x="350" y="189" width="128" height="35" rx="5" fill="#bde6da"/>
+<text x="414" y="213" font-size="17" font-weight="500" text-anchor="middle" fill="#114c43">1.40×</text>
+<rect x="350" y="228" width="128" height="35" rx="5" fill="#bde6da"/>
+<text x="414" y="252" font-size="17" font-weight="500" text-anchor="middle" fill="#114c43">1.39×</text>
+<text x="548" y="142" font-size="14" font-weight="500" text-anchor="middle" fill="#576777">90 / 90</text>
+<rect x="484" y="150" width="128" height="35" rx="5" fill="#70c4b4"/>
+<text x="548" y="174" font-size="17" font-weight="500" text-anchor="middle" fill="#103937">1.53×</text>
+<rect x="484" y="189" width="128" height="35" rx="5" fill="#70c4b4"/>
+<text x="548" y="213" font-size="17" font-weight="500" text-anchor="middle" fill="#103937">1.52×</text>
+<rect x="484" y="228" width="128" height="35" rx="5" fill="#70c4b4"/>
+<text x="548" y="252" font-size="17" font-weight="500" text-anchor="middle" fill="#103937">1.51×</text>
+<text x="682" y="142" font-size="14" font-weight="500" text-anchor="middle" fill="#576777">90 / 90</text>
+<rect x="618" y="150" width="128" height="35" rx="5" fill="#177f76"/>
+<text x="682" y="174" font-size="17" font-weight="500" text-anchor="middle" fill="#ffffff">1.63×</text>
+<rect x="618" y="189" width="128" height="35" rx="5" fill="#70c4b4"/>
+<text x="682" y="213" font-size="17" font-weight="500" text-anchor="middle" fill="#103937">1.60×</text>
+<rect x="618" y="228" width="128" height="35" rx="5" fill="#177f76"/>
+<text x="682" y="252" font-size="17" font-weight="500" text-anchor="middle" fill="#ffffff">1.61×</text>
+<text x="816" y="142" font-size="14" font-weight="500" text-anchor="middle" fill="#576777">89 / 90</text>
+<rect x="752" y="150" width="128" height="35" rx="5" fill="#177f76"/>
+<text x="816" y="174" font-size="17" font-weight="500" text-anchor="middle" fill="#ffffff">1.75×</text>
+<rect x="752" y="189" width="128" height="35" rx="5" fill="#177f76"/>
+<text x="816" y="213" font-size="17" font-weight="500" text-anchor="middle" fill="#ffffff">1.68×</text>
+<rect x="752" y="228" width="128" height="35" rx="5" fill="#177f76"/>
+<text x="816" y="252" font-size="17" font-weight="500" text-anchor="middle" fill="#ffffff">1.66×</text>
+<text x="950" y="142" font-size="14" font-weight="500" text-anchor="middle" fill="#576777">449 / 450</text>
+<rect x="886" y="150" width="128" height="35" rx="5" fill="#177f76"/>
+<text x="950" y="174" font-size="17" font-weight="700" text-anchor="middle" fill="#ffffff">1.66×</text>
+<rect x="886" y="189" width="128" height="35" rx="5" fill="#177f76"/>
+<text x="950" y="213" font-size="17" font-weight="700" text-anchor="middle" fill="#ffffff">1.62×</text>
+<rect x="886" y="228" width="128" height="35" rx="5" fill="#177f76"/>
+<text x="950" y="252" font-size="17" font-weight="700" text-anchor="middle" fill="#ffffff">1.61×</text>
+<text x="24" y="299" font-size="18" font-weight="700" text-anchor="start" fill="#1b3040">LiveJournal</text>
+<text x="280" y="298" font-size="14" font-weight="500" text-anchor="middle" fill="#576777">88 / 88</text>
+<text x="24" y="330" font-size="16" font-weight="500" text-anchor="start" fill="#1b3040">TurboFlux</text>
+<rect x="216" y="306" width="128" height="35" rx="5" fill="#bde6da"/>
+<text x="280" y="330" font-size="17" font-weight="500" text-anchor="middle" fill="#114c43">1.38×</text>
+<text x="24" y="369" font-size="16" font-weight="500" text-anchor="start" fill="#1b3040">SymBi</text>
+<rect x="216" y="345" width="128" height="35" rx="5" fill="#bde6da"/>
+<text x="280" y="369" font-size="17" font-weight="500" text-anchor="middle" fill="#114c43">1.38×</text>
+<text x="24" y="408" font-size="16" font-weight="500" text-anchor="start" fill="#1b3040">GraphFlow</text>
+<rect x="216" y="384" width="128" height="35" rx="5" fill="#bde6da"/>
+<text x="280" y="408" font-size="17" font-weight="500" text-anchor="middle" fill="#114c43">1.39×</text>
+<text x="414" y="298" font-size="14" font-weight="500" text-anchor="middle" fill="#576777">89 / 89</text>
+<rect x="350" y="306" width="128" height="35" rx="5" fill="#70c4b4"/>
+<text x="414" y="330" font-size="17" font-weight="500" text-anchor="middle" fill="#103937">1.55×</text>
+<rect x="350" y="345" width="128" height="35" rx="5" fill="#70c4b4"/>
+<text x="414" y="369" font-size="17" font-weight="500" text-anchor="middle" fill="#103937">1.56×</text>
+<rect x="350" y="384" width="128" height="35" rx="5" fill="#70c4b4"/>
+<text x="414" y="408" font-size="17" font-weight="500" text-anchor="middle" fill="#103937">1.57×</text>
+<text x="548" y="298" font-size="14" font-weight="500" text-anchor="middle" fill="#576777">88 / 90</text>
+<rect x="484" y="306" width="128" height="35" rx="5" fill="#177f76"/>
+<text x="548" y="330" font-size="17" font-weight="500" text-anchor="middle" fill="#ffffff">1.68×</text>
+<rect x="484" y="345" width="128" height="35" rx="5" fill="#177f76"/>
+<text x="548" y="369" font-size="17" font-weight="500" text-anchor="middle" fill="#ffffff">1.68×</text>
+<rect x="484" y="384" width="128" height="35" rx="5" fill="#177f76"/>
+<text x="548" y="408" font-size="17" font-weight="500" text-anchor="middle" fill="#ffffff">1.69×</text>
+<text x="682" y="298" font-size="14" font-weight="500" text-anchor="middle" fill="#576777">81 / 90</text>
+<rect x="618" y="306" width="128" height="35" rx="5" fill="#177f76"/>
+<text x="682" y="330" font-size="17" font-weight="500" text-anchor="middle" fill="#ffffff">1.74×</text>
+<rect x="618" y="345" width="128" height="35" rx="5" fill="#177f76"/>
+<text x="682" y="369" font-size="17" font-weight="500" text-anchor="middle" fill="#ffffff">1.73×</text>
+<rect x="618" y="384" width="128" height="35" rx="5" fill="#177f76"/>
+<text x="682" y="408" font-size="17" font-weight="500" text-anchor="middle" fill="#ffffff">1.78×</text>
+<text x="816" y="298" font-size="14" font-weight="500" text-anchor="middle" fill="#576777">65 / 90</text>
+<rect x="752" y="306" width="128" height="35" rx="5" fill="#177f76"/>
+<text x="816" y="330" font-size="17" font-weight="500" text-anchor="middle" fill="#ffffff">1.72×</text>
+<rect x="752" y="345" width="128" height="35" rx="5" fill="#177f76"/>
+<text x="816" y="369" font-size="17" font-weight="500" text-anchor="middle" fill="#ffffff">1.71×</text>
+<rect x="752" y="384" width="128" height="35" rx="5" fill="#177f76"/>
+<text x="816" y="408" font-size="17" font-weight="500" text-anchor="middle" fill="#ffffff">1.78×</text>
+<text x="950" y="298" font-size="14" font-weight="500" text-anchor="middle" fill="#576777">411 / 447</text>
+<rect x="886" y="306" width="128" height="35" rx="5" fill="#177f76"/>
+<text x="950" y="330" font-size="17" font-weight="700" text-anchor="middle" fill="#ffffff">1.68×</text>
+<rect x="886" y="345" width="128" height="35" rx="5" fill="#177f76"/>
+<text x="950" y="369" font-size="17" font-weight="700" text-anchor="middle" fill="#ffffff">1.67×</text>
+<rect x="886" y="384" width="128" height="35" rx="5" fill="#177f76"/>
+<text x="950" y="408" font-size="17" font-weight="700" text-anchor="middle" fill="#ffffff">1.72×</text>
+<text x="24" y="455" font-size="18" font-weight="700" text-anchor="start" fill="#1b3040">LSBench</text>
+<text x="280" y="454" font-size="14" font-weight="500" text-anchor="middle" fill="#576777">14 / 39</text>
+<text x="24" y="486" font-size="16" font-weight="500" text-anchor="start" fill="#1b3040">TurboFlux</text>
+<rect x="216" y="462" width="128" height="35" rx="5" fill="#e6f5ef"/>
+<text x="280" y="486" font-size="17" font-weight="500" text-anchor="middle" fill="#114c43">1.18×</text>
+<text x="24" y="525" font-size="16" font-weight="500" text-anchor="start" fill="#1b3040">SymBi</text>
+<rect x="216" y="501" width="128" height="35" rx="5" fill="#e6f5ef"/>
+<text x="280" y="525" font-size="17" font-weight="500" text-anchor="middle" fill="#114c43">1.18×</text>
+<text x="24" y="564" font-size="16" font-weight="500" text-anchor="start" fill="#1b3040">GraphFlow</text>
+<rect x="216" y="540" width="128" height="35" rx="5" fill="#e6f5ef"/>
+<text x="280" y="564" font-size="17" font-weight="500" text-anchor="middle" fill="#114c43">1.18×</text>
+<text x="414" y="454" font-size="14" font-weight="500" text-anchor="middle" fill="#576777">13 / 51</text>
+<rect x="350" y="462" width="128" height="35" rx="5" fill="#70c4b4"/>
+<text x="414" y="486" font-size="17" font-weight="500" text-anchor="middle" fill="#103937">1.58×</text>
+<rect x="350" y="501" width="128" height="35" rx="5" fill="#70c4b4"/>
+<text x="414" y="525" font-size="17" font-weight="500" text-anchor="middle" fill="#103937">1.59×</text>
+<rect x="350" y="540" width="128" height="35" rx="5" fill="#70c4b4"/>
+<text x="414" y="564" font-size="17" font-weight="500" text-anchor="middle" fill="#103937">1.59×</text>
+<text x="548" y="454" font-size="14" font-weight="500" text-anchor="middle" fill="#576777">19 / 53</text>
+<rect x="484" y="462" width="128" height="35" rx="5" fill="#bde6da"/>
+<text x="548" y="486" font-size="17" font-weight="500" text-anchor="middle" fill="#114c43">1.29×</text>
+<rect x="484" y="501" width="128" height="35" rx="5" fill="#bde6da"/>
+<text x="548" y="525" font-size="17" font-weight="500" text-anchor="middle" fill="#114c43">1.32×</text>
+<rect x="484" y="540" width="128" height="35" rx="5" fill="#bde6da"/>
+<text x="548" y="564" font-size="17" font-weight="500" text-anchor="middle" fill="#114c43">1.34×</text>
+<text x="682" y="454" font-size="14" font-weight="500" text-anchor="middle" fill="#576777">9 / 42</text>
+<rect x="618" y="462" width="128" height="35" rx="5" fill="#bde6da"/>
+<text x="682" y="486" font-size="17" font-weight="500" text-anchor="middle" fill="#114c43">1.34×</text>
+<rect x="618" y="501" width="128" height="35" rx="5" fill="#bde6da"/>
+<text x="682" y="525" font-size="17" font-weight="500" text-anchor="middle" fill="#114c43">1.34×</text>
+<rect x="618" y="540" width="128" height="35" rx="5" fill="#bde6da"/>
+<text x="682" y="564" font-size="17" font-weight="500" text-anchor="middle" fill="#114c43">1.34×</text>
+<text x="816" y="454" font-size="14" font-weight="500" text-anchor="middle" fill="#576777">8 / 47</text>
+<rect x="752" y="462" width="128" height="35" rx="5" fill="#bde6da"/>
+<text x="816" y="486" font-size="17" font-weight="500" text-anchor="middle" fill="#114c43">1.22×</text>
+<rect x="752" y="501" width="128" height="35" rx="5" fill="#bde6da"/>
+<text x="816" y="525" font-size="17" font-weight="500" text-anchor="middle" fill="#114c43">1.21×</text>
+<rect x="752" y="540" width="128" height="35" rx="5" fill="#bde6da"/>
+<text x="816" y="564" font-size="17" font-weight="500" text-anchor="middle" fill="#114c43">1.25×</text>
+<text x="950" y="454" font-size="14" font-weight="500" text-anchor="middle" fill="#576777">63 / 232</text>
+<rect x="886" y="462" width="128" height="35" rx="5" fill="#bde6da"/>
+<text x="950" y="486" font-size="17" font-weight="700" text-anchor="middle" fill="#114c43">1.36×</text>
+<rect x="886" y="501" width="128" height="35" rx="5" fill="#bde6da"/>
+<text x="950" y="525" font-size="17" font-weight="700" text-anchor="middle" fill="#114c43">1.37×</text>
+<rect x="886" y="540" width="128" height="35" rx="5" fill="#bde6da"/>
+<text x="950" y="564" font-size="17" font-weight="700" text-anchor="middle" fill="#114c43">1.39×</text>
+<text x="24" y="611" font-size="18" font-weight="700" text-anchor="start" fill="#1b3040">Orkut-R</text>
+<text x="280" y="610" font-size="14" font-weight="500" text-anchor="middle" fill="#576777">59 / 59</text>
+<text x="24" y="642" font-size="16" font-weight="500" text-anchor="start" fill="#1b3040">TurboFlux</text>
+<rect x="216" y="618" width="128" height="35" rx="5" fill="#bde6da"/>
+<text x="280" y="642" font-size="17" font-weight="500" text-anchor="middle" fill="#114c43">1.36×</text>
+<text x="24" y="681" font-size="16" font-weight="500" text-anchor="start" fill="#1b3040">SymBi</text>
+<rect x="216" y="657" width="128" height="35" rx="5" fill="#bde6da"/>
+<text x="280" y="681" font-size="17" font-weight="500" text-anchor="middle" fill="#114c43">1.34×</text>
+<text x="24" y="720" font-size="16" font-weight="500" text-anchor="start" fill="#1b3040">GraphFlow</text>
+<rect x="216" y="696" width="128" height="35" rx="5" fill="#bde6da"/>
+<text x="280" y="720" font-size="17" font-weight="500" text-anchor="middle" fill="#114c43">1.33×</text>
+<text x="414" y="610" font-size="14" font-weight="500" text-anchor="middle" fill="#576777">59 / 59</text>
+<rect x="350" y="618" width="128" height="35" rx="5" fill="#bde6da"/>
+<text x="414" y="642" font-size="17" font-weight="500" text-anchor="middle" fill="#114c43">1.35×</text>
+<rect x="350" y="657" width="128" height="35" rx="5" fill="#bde6da"/>
+<text x="414" y="681" font-size="17" font-weight="500" text-anchor="middle" fill="#114c43">1.36×</text>
+<rect x="350" y="696" width="128" height="35" rx="5" fill="#bde6da"/>
+<text x="414" y="720" font-size="17" font-weight="500" text-anchor="middle" fill="#114c43">1.36×</text>
+<text x="548" y="610" font-size="14" font-weight="500" text-anchor="middle" fill="#576777">61 / 61</text>
+<rect x="484" y="618" width="128" height="35" rx="5" fill="#bde6da"/>
+<text x="548" y="642" font-size="17" font-weight="500" text-anchor="middle" fill="#114c43">1.36×</text>
+<rect x="484" y="657" width="128" height="35" rx="5" fill="#bde6da"/>
+<text x="548" y="681" font-size="17" font-weight="500" text-anchor="middle" fill="#114c43">1.36×</text>
+<rect x="484" y="696" width="128" height="35" rx="5" fill="#bde6da"/>
+<text x="548" y="720" font-size="17" font-weight="500" text-anchor="middle" fill="#114c43">1.33×</text>
+<text x="682" y="610" font-size="14" font-weight="500" text-anchor="middle" fill="#576777">59 / 60</text>
+<rect x="618" y="618" width="128" height="35" rx="5" fill="#bde6da"/>
+<text x="682" y="642" font-size="17" font-weight="500" text-anchor="middle" fill="#114c43">1.29×</text>
+<rect x="618" y="657" width="128" height="35" rx="5" fill="#bde6da"/>
+<text x="682" y="681" font-size="17" font-weight="500" text-anchor="middle" fill="#114c43">1.29×</text>
+<rect x="618" y="696" width="128" height="35" rx="5" fill="#bde6da"/>
+<text x="682" y="720" font-size="17" font-weight="500" text-anchor="middle" fill="#114c43">1.31×</text>
+<text x="816" y="610" font-size="14" font-weight="500" text-anchor="middle" fill="#576777">56 / 59</text>
+<rect x="752" y="618" width="128" height="35" rx="5" fill="#bde6da"/>
+<text x="816" y="642" font-size="17" font-weight="500" text-anchor="middle" fill="#114c43">1.28×</text>
+<rect x="752" y="657" width="128" height="35" rx="5" fill="#bde6da"/>
+<text x="816" y="681" font-size="17" font-weight="500" text-anchor="middle" fill="#114c43">1.26×</text>
+<rect x="752" y="696" width="128" height="35" rx="5" fill="#bde6da"/>
+<text x="816" y="720" font-size="17" font-weight="500" text-anchor="middle" fill="#114c43">1.26×</text>
+<text x="950" y="610" font-size="14" font-weight="500" text-anchor="middle" fill="#576777">294 / 298</text>
+<rect x="886" y="618" width="128" height="35" rx="5" fill="#bde6da"/>
+<text x="950" y="642" font-size="17" font-weight="700" text-anchor="middle" fill="#114c43">1.31×</text>
+<rect x="886" y="657" width="128" height="35" rx="5" fill="#bde6da"/>
+<text x="950" y="681" font-size="17" font-weight="700" text-anchor="middle" fill="#114c43">1.31×</text>
+<rect x="886" y="696" width="128" height="35" rx="5" fill="#bde6da"/>
+<text x="950" y="720" font-size="17" font-weight="700" text-anchor="middle" fill="#114c43">1.30×</text>
+<text x="24" y="766" font-size="15" font-weight="400" text-anchor="start" fill="#1b3040">Counts show six-way completions / eligible files. All sizes divides the two time totals.</text>
+<text x="24" y="791" font-size="15" font-weight="400" text-anchor="start" fill="#1b3040">Ranks 10–99, simple connected queries with relevant insertions. 6-second matching limit per run.</text>
+</g></svg>

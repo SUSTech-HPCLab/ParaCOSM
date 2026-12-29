@@ -41,6 +41,8 @@ def export(folder, dest):
     for file in folder.glob("*.json"):
         r = json.loads(file.read_text())
         assert r["sha256"] == catalog[key(r)]["sha256"]
+        if "error" in r:
+            r["error"] = r["error"].rstrip()
         rows.append(r)
     if not rows or len({r["binary"] for r in rows}) != 1:
         raise ValueError(f"missing trials or mixed binaries in {folder}")
@@ -79,6 +81,8 @@ def ratios(pairs):
                 return float(r["prep"]) + float(r["ms"])
             return float(r[column] or 0)
 
+        if column == "search" and any(not r[column] for pair in pairs for r in pair):
+            return ""
         a = sum(value(x) for x, _ in pairs)
         b = sum(value(y) for _, y in pairs)
         return round(a / b, 5) if b else ""
