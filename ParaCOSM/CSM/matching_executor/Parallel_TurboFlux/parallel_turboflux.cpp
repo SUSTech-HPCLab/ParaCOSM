@@ -24,7 +24,7 @@ Parallel_TurboFlux::Parallel_TurboFlux(Graph& query_graph, Graph& data_graph,
         bool print_enum, 
         bool homo,     size_t NUMTHREAD,
         size_t auto_tuning)
-: matching(
+: IndexedMatching(Shape::Tree,
     query_graph, data_graph, max_num_results, 
     print_prep, print_enum, homo)
 , eidx_(query_.NumVertices())
@@ -49,16 +49,6 @@ Parallel_TurboFlux::Parallel_TurboFlux(Graph& query_graph, Graph& data_graph,
 , Q1{}
 , Q2{}
 {
-    auto BIG_THREAD =  NUMTHREAD + 2;
-
-    vertex_vector.resize(0);
-
-    if(query_.NumVertices() > 32){
-        BIG_THREAD = query_.NumVertices() + 2;
-    }else{
-        BIG_THREAD = NUMTHREAD + 2;
-    }
-
     if(auto_tuning == 1){
         if(query_.NumVertices() < 7){
             if(NUMTHREAD > query_.NumVertices()){
@@ -68,8 +58,8 @@ Parallel_TurboFlux::Parallel_TurboFlux(Graph& query_graph, Graph& data_graph,
         }
     }
 
-    local_vec_m = std::vector<std::vector<uint>>(BIG_THREAD, std::vector<uint>(query_.NumVertices())); 
-    local_vec_visited_local = std::vector<std::vector<bool>>(BIG_THREAD, std::vector<bool>(data_.NumVertices(), false));
+    this->NUMTHREAD = NUMTHREAD;
+
 
     uint edge_pos = 0;
     for (uint i = 0; i < query_.NumVertices(); i++)
@@ -95,6 +85,10 @@ Parallel_TurboFlux::Parallel_TurboFlux(Graph& query_graph, Graph& data_graph,
 
 void Parallel_TurboFlux::Preprocessing()
 {
+    // Only the mutable DCS kernels need graph-sized worker bitmaps.
+    const size_t BIG_THREAD = std::max<size_t>(query_.NumVertices(), NUMTHREAD) + 2;
+    local_vec_m = std::vector<std::vector<uint>>(BIG_THREAD, std::vector<uint>(query_.NumVertices()));
+    local_vec_visited_local = std::vector<std::vector<bool>>(BIG_THREAD, std::vector<bool>(data_.NumVertices(), false));
     double start_time, end_time;
     start_time = omp_get_wtime();  // start
     BuildDAG();
@@ -192,77 +186,8 @@ void Parallel_TurboFlux::BuildDAG()
         {}
     };
 
-    // get the frequency of each query edge
-    std::vector<std::vector<size_t>> edge_freqs(query_.NumVertices());
-    for (auto& vec: edge_freqs) vec.resize(query_.NumVertices(), 0ul);
-    size_t min_freq = ULONG_MAX;
-    std::array<uint, 2> min_vs {};
+    const auto edge_freqs = edgeFrequencies(q_root_, NUMTHREAD);
 
-    for (uint u = 0; u < query_.NumVertices(); u++)
-    {
-        const auto& q_nbrs = query_.GetNeighbors(u);
-        const auto& q_nbr_labels = query_.GetNeighborLabels(u);
-
-        for (uint i = 0; i < q_nbrs.size(); i++)
-        {
-            const auto& u_other = q_nbrs[i];
-            const auto& u_other_label = q_nbr_labels[i];
-            
-            if (u > u_other)
-            {
-                edge_freqs[u][u_other] = edge_freqs[u_other][u];
-                continue;
-            }
-
-            for (size_t v = 0; v < data_.NumVertices(); v++)
-            if (data_.GetVertexLabel(v) != NOT_EXIST)
-            {
-                const auto& d_nbrs = data_.GetNeighbors(v);
-                const auto& d_nbr_labels = data_.GetNeighborLabels(v);
-
-                for (uint j = 0; j < d_nbrs.size(); j++)
-                {
-                    const auto& v_other = d_nbrs[j];
-                    const auto& v_other_label = d_nbr_labels[j];
-                    
-                    if (
-                        data_.GetVertexLabel(v) == query_.GetVertexLabel(u) &&
-                        data_.GetVertexLabel(v_other) == query_.GetVertexLabel(u_other) &&
-                        v_other_label == u_other_label
-                    ) {
-                        edge_freqs[u][u_other]++;
-                    }
-                }
-            }
-            if (edge_freqs[u][u_other] < min_freq)
-            {
-                min_freq = edge_freqs[u][u_other];
-                min_vs[0] = u;
-                min_vs[1] = u_other;
-            }
-        }
-    }
-
-    // find vertex with low frequency
-    std::array<uint, 2> u_freq {};
-    for (size_t v = 0; v < data_.NumVertices(); v++)
-    if (data_.GetVertexLabel(v) != NOT_EXIST)
-    {
-        if (data_.GetVertexLabel(v) == query_.GetVertexLabel(min_vs[0]))
-            u_freq[0] ++;
-        if (data_.GetVertexLabel(v) == query_.GetVertexLabel(min_vs[1]))
-            u_freq[1] ++;
-    }
-    if (u_freq[0] > u_freq[1])
-        q_root_ = min_vs[1];
-    else if (u_freq[0] < u_freq[1])
-        q_root_ = min_vs[0];
-    else if (query_.GetDegree(min_vs[0]) > query_.GetDegree(min_vs[1]))
-        q_root_ = min_vs[0];
-    else
-        q_root_ = min_vs[1];
-
-    // build a spaning tree with the greedy approach
     std::vector<bool> visited(query_.NumVertices(), false);
     std::vector<EdgeFreq> edge_queue;
 
@@ -2138,82 +2063,7 @@ inline bool Parallel_TurboFlux::process_vertex_layer1(
 
 
 
-/**
- * @brief Classifies whether an edge in the data graph matches a query edge.
- * 
- * This function checks if the edge (`v1 -> v2`) in the data graph matches any edge in the query graph
- * based on vertex labels and edge labels. It also ensures that the edge follows the directed acyclic
- * graph (DAG) structure of the query graph.
- * 
- * @param v1 The source vertex of the edge in the data graph.
- * @param v2 The destination vertex of the edge in the data graph.
- * @param label The label of the edge in the data graph.
- * 
- * @return `true` if the edge matches a query edge, `false` otherwise.
- * 
- * @details
- * 1. Iterates over all query vertices (`u1`) to find a vertex whose label matches `v1`.
- * 2. For each matching query vertex (`u1`), iterates over all other query vertices (`u2`) to find a vertex
- *    whose label matches `v2`.
- * 3. Checks if the edge label between `u1` and `u2` matches the label of the edge (`v1 -> v2`).
- * 4. Ensures that the edge follows the DAG structure of the query graph by checking the direction of the edge.
- * 5. Returns `true` if all conditions are satisfied; otherwise, returns `false`.
- */
-bool Parallel_TurboFlux::Classify(uint v1, uint v2, uint label){
-    auto v1_label = data_.GetVertexLabel(v1);
 
-    for (uint u1 = 0; u1 < query_.NumVertices(); u1++){ // take one u1 from query
-        //  Get v1 that label matched to query label
-        if (v1_label == query_.GetVertexLabel(u1)){
-
-            // Get v2 that label matched to query vertex
-            for (uint u2 = 0; u2 < query_.NumVertices(); u2++){ // take one u2 from query
-                if (data_.GetVertexLabel(v2) == query_.GetVertexLabel(u2)){
-
-                    if (std::get<2>(query_.GetEdgeLabel(u1, u2)) != label) continue;
-                   
-                    // Prune 1: detect if the edge is in the query graph
-                    if (label == std::get<2>(query_.GetEdgeLabel(u1, u2))){return false;} 
-                        
-                    bool reversed = false;
-
-                    if (std::find(treeNode_[u1].backwards_.begin(), treeNode_[u1].backwards_.end(), u2) != treeNode_[u1].backwards_.end())
-                    {
-                        std::swap(u1, u2); // 
-                        std::swap(v1, v2); //
-                        reversed = true;
-                    }
-                    if(std::find(treeNode_[u2].backwards_.begin(), treeNode_[u2].backwards_.end(), u1) != treeNode_[u2].backwards_.end())
-                    {
-
-                        // Prune 2: detect if the edge is in the DCS graph
-                        // for more complex query graph
-                        // detect if DCS has update. If so, that means new FM will occur
-                        // return false;
-
-
-                        bool old_p_d1 = d1[u1][v1], old_p_d2 = d2[u1][v1], old_c_d2 = d2[u2][v2];
-
-                        // Prune 3: detect if the edge is in the FM path
-                        // for more complex query graph
-                        // If so, that means new FM will occur
-                        if(old_p_d1 || old_p_d2 || old_c_d2){
-                            return false;
-                        }
-                    }
-                    if (reversed)
-                    {
-                        std::swap(u1, u2);
-                        std::swap(v1, v2);
-                    }
-                }
-            }
-        }
-    }
-
-    return true;
-
-}
 
 
 /**
@@ -2235,234 +2085,79 @@ bool Parallel_TurboFlux::Classify(uint v1, uint v2, uint label){
 void Parallel_TurboFlux::AddEdge(uint v1, uint v2, uint label)
 {
     if (!data_.AddEdge(v1, v2, label)) return;
+    UpdateIndexForEdge(v1, v2, label);
+    if (!max_num_results_ || reach_time_limit) return;
 
-    // enumerate all query edges that matches v1 --> v2
-    for (uint u1 = 0; u1 < query_.NumVertices(); u1++)
-    if (data_.GetVertexLabel(v1) == query_.GetVertexLabel(u1))
-    {
-    for (uint u2 = 0; u2 < query_.NumVertices(); u2++)
-    if (data_.GetVertexLabel(v2) == query_.GetVertexLabel(u2))
-    {
-        if (std::get<2>(query_.GetEdgeLabel(u1, u2)) != label) continue;
-        
-        bool reversed = false;
-        if (std::find(treeNode_[u1].backwards_.begin(), treeNode_[u1].backwards_.end(), u2) != treeNode_[u1].backwards_.end())
-        {
-            std::swap(u1, u2);
-            std::swap(v1, v2);
-            reversed = true;
-        }
-        if (std::find(treeNode_[u2].backwards_.begin(), treeNode_[u2].backwards_.end(), u1) != treeNode_[u2].backwards_.end())
-        {
-            auto it = std::lower_bound(DCS_[eidx_[u1][u2]][v1].begin(), DCS_[eidx_[u1][u2]][v1].end(), v2);
-            DCS_[eidx_[u1][u2]][v1].insert(it, v2);
-            it = std::lower_bound(DCS_[eidx_[u2][u1]][v2].begin(), DCS_[eidx_[u2][u1]][v2].end(), v1);
-            DCS_[eidx_[u2][u1]][v2].insert(it, v1);
-
-            bool old_p_d1 = d1[u1][v1], old_p_d2 = d2[u1][v1], old_c_d2 = d2[u2][v2];
-
-            if (old_p_d1)
-                InsertionTopDown(u1, u2, v1, v2);
-            if (old_c_d2)
-                InsertionBottomUp(u2, u1, v2, v1);
-            if (old_p_d2)
-                n2[eidx_[u2][u1]][v2] += 1;
-
-            while (!Q1.empty())
-            {
-                auto [u_queue, v_queue] = Q1.front();
-                Q1.pop();
-                for (auto& u_c_queue : treeNode_[u_queue].forwards_)
-                for (auto& v_c_queue : DCS_[eidx_[u_queue][u_c_queue]][v_queue])
-                {
-                    InsertionTopDown(u_queue, u_c_queue, v_queue, v_c_queue);
-                    if (reach_time_limit) return;
-                }
-            }
-            while (!Q2.empty())
-            {
-                auto [u_queue, v_queue] = Q2.front();
-                Q2.pop();
-                for (auto& u_p_queue : treeNode_[u_queue].backwards_)
-                for (auto& v_p_queue : DCS_[eidx_[u_queue][u_p_queue]][v_queue])
-                {
-                    InsertionBottomUp(u_queue, u_p_queue, v_queue, v_p_queue);
-                    if (reach_time_limit) return;
-                }
-                for (auto& u_c_queue : treeNode_[u_queue].forwards_)
-                for (auto& v_c_queue : DCS_[eidx_[u_queue][u_c_queue]][v_queue])
-                {
-                    n2[eidx_[u_c_queue][u_queue]][v_c_queue] += 1;
-                    if (reach_time_limit) return;
-                }
-            }
-        }
-        if (reversed)
-        {
-            std::swap(u1, u2);
-            std::swap(v1, v2);
-        }
-    }
-    }
-    if (max_num_results_ == 0) return;
-    
+    size_t count = 0;
     std::vector<uint> m(query_.NumVertices(), UNMATCHED);
-
-    // enumerate all query edges that matches v1 --> v2
-    size_t num_results = 0ul;
-    for (uint u1 = 0; u1 < query_.NumVertices(); u1++)
-    if (data_.GetVertexLabel(v1) == query_.GetVertexLabel(u1))
-    {
-    for (uint u2 = 0; u2 < query_.NumVertices(); u2++)
-    if (data_.GetVertexLabel(v2) == query_.GetVertexLabel(u2))
-    {
-        if (std::get<2>(query_.GetEdgeLabel(u1, u2)) != label) continue;
-        
-        bool reversed = false;
-        if (std::find(treeNode_[u1].backwards_.begin(), treeNode_[u1].backwards_.end(), u2) != treeNode_[u1].backwards_.end())
-        {
-            std::swap(u1, u2);
-            std::swap(v1, v2);
-            reversed = true;
-        }
-        if (std::find(treeNode_[u2].backwards_.begin(), treeNode_[u2].backwards_.end(), u1) != treeNode_[u2].backwards_.end()
-            && d2[u1][v1] == 1 && d2[u2][v2] == 1)
-        {
-            m[u1] = v1;
-            m[u2] = v2;
-            visited_[v1] = true;
-            visited_[v2] = true;
-
-            for(size_t i = 0; i< local_vec_visited_local.size(); i++){
-                local_vec_visited_local[i][v1] = true;
-                local_vec_visited_local[i][v2] = true; // wcl
-            }
-
-            // std::cout << "FindMatches_reduceA" << std::endl;
-            // FindMatches(eidx_[u2][u1], 2, m, num_results);
-            // Parallel_FindMatches(eidx_[u2][u1], 2, m, num_results);
-            Parallel_TurboFlux_FindMatches_ParaCOSM_Kernel(eidx_[u2][u1], 2, m, num_results);
-
-            visited_[v1] = false;
-            visited_[v2] = false;
-            m[u1] = UNMATCHED;
-            m[u2] = UNMATCHED;
-
-            for(size_t i = 0; i< local_vec_visited_local.size(); i++){
-                local_vec_visited_local[i][v1] = false;
-                local_vec_visited_local[i][v2] = false; // wcl
-            }
-
-            if (num_results >= max_num_results_) goto END_ENUMERATION;
-            if (reach_time_limit) goto END_ENUMERATION;
-        }
-        if (std::find(treeNode_[u1].backwards_.begin(), treeNode_[u1].backwards_.end(), u2) == treeNode_[u1].backwards_.end()
-            && std::find(treeNode_[u2].backwards_.begin(), treeNode_[u2].backwards_.end(), u1) == treeNode_[u2].backwards_.end())
-        {
-            m[u1] = v1;
-            m[u2] = v2;
-            visited_[v1] = true;
-            visited_[v2] = true;
-
-            for(size_t i = 0; i< local_vec_visited_local.size(); i++){
-                local_vec_visited_local[i][v1] = true;
-                local_vec_visited_local[i][v2] = true; // wcl
-            }
-
-            // std::cout << "FindMatches_reduceB" << std::endl;
-            // FindMatches(eidx_[std::min(u1, u2)][std::max(u1, u2)], 2, m, num_results);
-            // Parallel_FindMatches(eidx_[std::min(u1, u2)][std::max(u1, u2)], 2, m, num_results);
-            Parallel_TurboFlux_FindMatches_ParaCOSM_Kernel(eidx_[std::min(u1, u2)][std::max(u1, u2)], 2, m, num_results);
-
-            visited_[v1] = false;
-            visited_[v2] = false;
-            m[u1] = UNMATCHED;
-            m[u2] = UNMATCHED;
-
-            for(size_t i = 0; i< local_vec_visited_local.size(); i++){
-                local_vec_visited_local[i][v1] = false;
-                local_vec_visited_local[i][v2] = false; // wcl
-            }
-
-            if (num_results >= max_num_results_) goto END_ENUMERATION;
-            if (reach_time_limit) goto END_ENUMERATION;
-        }
-        if (reversed)
-        {
-            std::swap(u1, u2);
-            std::swap(v1, v2);
-        }
+    for (auto [a, b] : anchors(v1, v2, label)) {
+        const auto& back = treeNode_[a].backwards_;
+        const bool reverse = std::find(back.begin(), back.end(), b) != back.end();
+        const uint x = reverse ? v2 : v1, y = reverse ? v1 : v2;
+        if (reverse) std::swap(a, b);
+        const auto& parents = treeNode_[b].backwards_;
+        const bool indexed = std::find(parents.begin(), parents.end(), a) != parents.end();
+        if (indexed && (!d2[a][x] || !d2[b][y])) continue;
+        m[a] = x;
+        m[b] = y;
+        visited_[x] = visited_[y] = true;
+        for (auto& local : local_vec_visited_local) local[x] = local[y] = true;
+        const uint order = indexed ? eidx_[b][a] : eidx_[std::min(a, b)][std::max(a, b)];
+        Parallel_TurboFlux_FindMatches_ParaCOSM_Kernel(order, 2, m, count);
+        for (auto& local : local_vec_visited_local) local[x] = local[y] = false;
+        visited_[x] = visited_[y] = false;
+        m[a] = m[b] = UNMATCHED;
+        if (count >= max_num_results_ || reach_time_limit) break;
     }
-    }
-    END_ENUMERATION:
-    num_positive_results_ += num_results;
+    num_positive_results_ += std::min(count, max_num_results_);
 }
-
-// ---------------------------------------------------------------------------
-// batch_all support: UpdateIndexForEdge + EnumerateNewEdge + PrepareBatchEnumeration
-// ---------------------------------------------------------------------------
 
 void Parallel_TurboFlux::UpdateIndexForEdge(uint v1, uint v2, uint label)
 {
-    // DCS index update — extracted from the first half of AddEdge().
-    // Edge is already in data graph. Only updates DCS_, d1, d2, n2, Q1, Q2.
-    for (uint u1 = 0; u1 < query_.NumVertices(); u1++)
-    if (data_.GetVertexLabel(v1) == query_.GetVertexLabel(u1))
-    {
-    for (uint u2 = 0; u2 < query_.NumVertices(); u2++)
-    if (data_.GetVertexLabel(v2) == query_.GetVertexLabel(u2))
-    {
-        if (std::get<2>(query_.GetEdgeLabel(u1, u2)) != label) continue;
-
-        bool reversed = false;
-        if (std::find(treeNode_[u1].backwards_.begin(), treeNode_[u1].backwards_.end(), u2) != treeNode_[u1].backwards_.end())
-        {
-            std::swap(u1, u2);
-            std::swap(v1, v2);
-            reversed = true;
-        }
-        if (std::find(treeNode_[u2].backwards_.begin(), treeNode_[u2].backwards_.end(), u1) != treeNode_[u2].backwards_.end())
-        {
-            auto it = std::lower_bound(DCS_[eidx_[u1][u2]][v1].begin(), DCS_[eidx_[u1][u2]][v1].end(), v2);
-            DCS_[eidx_[u1][u2]][v1].insert(it, v2);
-            it = std::lower_bound(DCS_[eidx_[u2][u1]][v2].begin(), DCS_[eidx_[u2][u1]][v2].end(), v1);
-            DCS_[eidx_[u2][u1]][v2].insert(it, v1);
-
-            bool old_p_d1 = d1[u1][v1], old_p_d2 = d2[u1][v1], old_c_d2 = d2[u2][v2];
-
-            if (old_p_d1)
-                InsertionTopDown(u1, u2, v1, v2);
-            if (old_c_d2)
-                InsertionBottomUp(u2, u1, v2, v1);
-            if (old_p_d2)
-                n2[eidx_[u2][u1]][v2] += 1;
-
-            while (!Q1.empty())
-            {
-                auto [u_queue, v_queue] = Q1.front();
-                Q1.pop();
-                for (auto& u_c_queue : treeNode_[u_queue].forwards_)
-                for (auto& v_c_queue : DCS_[eidx_[u_queue][u_c_queue]][v_queue])
-                    InsertionTopDown(u_queue, u_c_queue, v_queue, v_c_queue);
-            }
-            while (!Q2.empty())
-            {
-                auto [u_queue, v_queue] = Q2.front();
-                Q2.pop();
-                for (auto& u_p_queue : treeNode_[u_queue].backwards_)
-                for (auto& v_p_queue : DCS_[eidx_[u_queue][u_p_queue]][v_queue])
-                    InsertionBottomUp(u_queue, u_p_queue, v_queue, v_p_queue);
-                for (auto& u_c_queue : treeNode_[u_queue].forwards_)
-                for (auto& v_c_queue : DCS_[eidx_[u_queue][u_c_queue]][v_queue])
-                    n2[eidx_[u_c_queue][u_queue]][v_c_queue] += 1;
-            }
-        }
-        if (reversed)
-        {
+    const uint x = v1, y = v2;
+    for (auto [u1, u2] : anchors(x, y, label)) {
+        v1 = x;
+        v2 = y;
+        const auto& back = treeNode_[u1].backwards_;
+        if (std::find(back.begin(), back.end(), u2) != back.end()) {
             std::swap(u1, u2);
             std::swap(v1, v2);
         }
-    }
+        const auto& parents = treeNode_[u2].backwards_;
+        if (std::find(parents.begin(), parents.end(), u1) == parents.end()) continue;
+        auto it = std::lower_bound(DCS_[eidx_[u1][u2]][v1].begin(), DCS_[eidx_[u1][u2]][v1].end(), v2);
+        DCS_[eidx_[u1][u2]][v1].insert(it, v2);
+        it = std::lower_bound(DCS_[eidx_[u2][u1]][v2].begin(), DCS_[eidx_[u2][u1]][v2].end(), v1);
+        DCS_[eidx_[u2][u1]][v2].insert(it, v1);
+
+        bool old_p_d1 = d1[u1][v1], old_p_d2 = d2[u1][v1], old_c_d2 = d2[u2][v2];
+
+        if (old_p_d1)
+            InsertionTopDown(u1, u2, v1, v2);
+        if (old_c_d2)
+            InsertionBottomUp(u2, u1, v2, v1);
+        if (old_p_d2)
+            n2[eidx_[u2][u1]][v2] += 1;
+
+        while (!Q1.empty())
+        {
+            auto [u_queue, v_queue] = Q1.front();
+            Q1.pop();
+            for (auto& u_c_queue : treeNode_[u_queue].forwards_)
+            for (auto& v_c_queue : DCS_[eidx_[u_queue][u_c_queue]][v_queue])
+                InsertionTopDown(u_queue, u_c_queue, v_queue, v_c_queue);
+        }
+        while (!Q2.empty())
+        {
+            auto [u_queue, v_queue] = Q2.front();
+            Q2.pop();
+            for (auto& u_p_queue : treeNode_[u_queue].backwards_)
+            for (auto& v_p_queue : DCS_[eidx_[u_queue][u_p_queue]][v_queue])
+                InsertionBottomUp(u_queue, u_p_queue, v_queue, v_p_queue);
+            for (auto& u_c_queue : treeNode_[u_queue].forwards_)
+            for (auto& v_c_queue : DCS_[eidx_[u_queue][u_c_queue]][v_queue])
+                n2[eidx_[u_c_queue][u_queue]][v_c_queue] += 1;
+        }
     }
 }
 

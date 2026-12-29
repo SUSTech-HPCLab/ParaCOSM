@@ -164,7 +164,7 @@ struct Delta {
 // Full-stream support is a necessary condition, never proof of a
 // visible edge. Refine role domains by one-hop constraints before
 // publishing them. No worker observes a partially refined domain.
-inline void refine(Rows &rows, const Delta &delta, EdgeRuns &types, size_t threads) {
+inline void refine(Rows &rows, const Delta &delta, EdgeRuns &types, size_t threads, const uint* candidates = nullptr) {
     auto n = rows.vertices;
     auto &roles = types.roles;
     std::unique_ptr<uint[]> next(new uint[n]);
@@ -181,7 +181,7 @@ inline void refine(Rows &rows, const Delta &delta, EdgeRuns &types, size_t threa
                     if ((have & roles[i].need) == roles[i].need)
                         possible |= 1u << i;
                 }
-            rows.masks[v] = possible;
+            rows.masks[v] = candidates ? possible & candidates[v] : possible;
         }
         for (int pass = 0; pass < 2; ++pass) {
 #pragma omp for schedule(dynamic, 2048)

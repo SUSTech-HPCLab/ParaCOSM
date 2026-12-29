@@ -8,6 +8,7 @@
 
 class matching
 {
+    friend class InterExecutor;
 protected:
     Graph& query_;
     Graph& data_;
@@ -93,7 +94,7 @@ public:
     void GetNumPositiveResults(size_t &num_positive_results);
     void GetNumNegativeResults(size_t &num_negative_results);
 
-    /// Thread-safe: atomically add to the positive results counter.
+    /// Call from the coordinator after reduction.
     void AddPositiveResults(size_t delta) { num_positive_results_ += delta; }
 
     // Graph accessors

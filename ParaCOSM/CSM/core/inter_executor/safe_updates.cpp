@@ -1,6 +1,7 @@
 #include "core/inter_executor/inter_executor.h"
 #include "matching_executor/Parallel_GraphFlow/parallel_graphflow.h"
 #include "safe_update/initialize.hpp"
+#include "safe_update/candidates.hpp"
 #include "safe_update/ordered.hpp"
 #include "safe_update/pipeline.hpp"
 #include <fstream>
@@ -21,18 +22,22 @@ void InterExecutor::SafeUpdates(size_t& edges, size_t& changed, size_t& positive
                                 std::atomic_bool& stop, size_t threads, const std::string& mode) {
     using namespace paracosm::safe_update;
     auto* gf = dynamic_cast<Parallel_Graphflow*>(matching_instance_);
+    auto* indexed = dynamic_cast<IndexedMatching*>(matching_instance_);
+    auto& engine = *matching_instance_;
     const auto& stream = data_graph_.updates_vec_;
-    if (!gf || !threads || gf->homomorphism_ || gf->print_enumeration_results_ ||
-        gf->query_.NumVertices() < 3 || gf->query_.NumVertices() > 32)
-        throw std::invalid_argument("safe modes require parallel_graphflow, fixed vertices, edge insertions, 3-32 query vertices and positive thread count");
+    if ((!gf && !(indexed && mode == "safe_parallel")) || !threads ||
+        engine.homomorphism_ || engine.print_enumeration_results_ ||
+        engine.query_.NumVertices() < 3 || engine.query_.NumVertices() > 32)
+        throw std::invalid_argument("safe modes require a supported matcher, fixed vertices, edge insertions, 3-32 query vertices and positive thread count");
+    if (indexed && indexed->SafeOrders().empty()) indexed->PrepareSafeQuery();
     const auto [labelled, inputTypes] = validateStream(data_graph_, mode == "safe_parallel", threads);
     if (mode == "safe_parallel") {
         auto t0 = Clock::now();
         // This hash may collide. Only disjoint sets establish that
         // every update is safe, including labels introduced by the stream.
         uint64_t queryTypes = 0;
-        for (uint v = 0; v < gf->query_.NumVertices(); ++v)
-            for (uint l : gf->query_.GetNeighborLabels(v))
+        for (uint v = 0; v < engine.query_.NumVertices(); ++v)
+            for (uint l : engine.query_.GetNeighborLabels(v))
                 queryTypes |= uint64_t{1} << (l & 63);
         if (!(inputTypes & queryTypes) && !std::getenv("PCSM_SAFE_VERIFY") && !stream.empty()) {
             openTrace();
@@ -44,20 +49,20 @@ void InterExecutor::SafeUpdates(size_t& edges, size_t& changed, size_t& positive
                       << " algorithm=empty init=0 pipeline=0 tail=0\n";
             return;
         }
-        Projection projection(data_graph_, gf->query_, labelled, threads);
-        const auto &query = projection.width ? projection.pattern : gf->query_;
+        Projection projection(data_graph_, engine.query_, labelled, threads);
+        const auto &query = projection.width ? projection.pattern : engine.query_;
         EdgeRuns types(data_graph_, query, labelled);
         Rows rows(data_graph_, query, false, threads, labelled, projection.width ? &projection : nullptr,
                   types.maxWidth ? &types : nullptr);
-        PreparedQuery plan(query, gf->order_vs_, rows, types);
-        auto selected = selectUpdates(data_graph_, data_graph_.neighbors_, *gf, rows, types,
+        PreparedQuery plan(query, indexed ? indexed->SafeOrders() : gf->order_vs_, rows, types);
+        auto selected = selectUpdates(data_graph_, data_graph_.neighbors_, engine, rows, types,
                                       projection.width != 0, threads);
         const bool compact = plan.indexed && !projection.width && rows.vertices <= (1u << 21);
         Delta delta(rows.vertices, selected.size());
         Support support;
         // Amortize a four-byte domain per vertex on long enough streams.
         // Keep the extra array within 8 MiB and reuse existing row passes.
-        if (compact && !rows.masks && query.NumVertices() >= 8 && selected.size() >= 8192)
+        if (!indexed && compact && !rows.masks && query.NumVertices() >= 8 && selected.size() >= 8192)
             support.prepare(query, rows.vertices);
         rows.summary = support.roles.get();
         LeafIndex index;
@@ -81,8 +86,15 @@ void InterExecutor::SafeUpdates(size_t& edges, size_t& changed, size_t& positive
                            __builtin_prefetch(data_graph_.elabels_[v].data());
 #endif
                        });
+        if (indexed && !selected.empty()) {
+            const auto start = Clock::now();
+            CandidateDAG dag(query, rows, indexed->shape);
+            support.roles = dag.build(rows, delta, query, threads);
+            std::cout << "Index shape=" << (indexed->shape == IndexedMatching::Shape::Tree ? "tree" : "dag")
+                      << " dcs_ms=" << elapsedMs(start) << '\n';
+        }
         if (delta.runs) {
-            refine(rows, delta, types, threads);
+            refine(rows, delta, types, threads, support.roles.get());
             types.compile(plan.orders, inputTypes);
             plan.trials.reset(new Trial[plan.orders.size()]);
         }
@@ -92,7 +104,7 @@ void InterExecutor::SafeUpdates(size_t& edges, size_t& changed, size_t& positive
         t0 = Clock::now();
         RowWriter writer{data_graph_.neighbors_, data_graph_.elabels_, rows, delta};
         pipeline.run(plan, rows, support, index, delta, domains, layout, selected,
-                     gf->max_num_results_, stop, writer, t0);
+                     engine.max_num_results_, stop, writer, t0);
         const auto applied = pipeline.applied;
         // Preserve the additive pipeline metric. span_ms measures the
         // complete writer interval, including overlap with search.
@@ -102,7 +114,7 @@ void InterExecutor::SafeUpdates(size_t& edges, size_t& changed, size_t& positive
         uint labels = data_graph_.elabel_count_;
         if (applied && !rows.edge_labels)
             labels = std::max(labels, 1u);
-        size_t sum = gf->num_positive_results_, changes = 0;
+        size_t sum = engine.num_positive_results_, changes = 0;
         for (size_t j = 0; j < applied; ++j) {
             const size_t i = selected[j];
             if (rows.edge_labels)
@@ -110,12 +122,12 @@ void InterExecutor::SafeUpdates(size_t& edges, size_t& changed, size_t& positive
             sum += pipeline.counts[j];
             changes += pipeline.counts[j] != 0;
             if (trace.is_open())
-                trace << i << ' ' << sum << ' ' << gf->num_negative_results_ << '\n';
+                trace << i << ' ' << sum << ' ' << engine.num_negative_results_ << '\n';
         }
         if (applied) {
             data_graph_.elabel_count_ = labels;
-            gf->num_positive_results_ = positive = sum;
-            negative = gf->num_negative_results_;
+            engine.num_positive_results_ = positive = sum;
+            negative = engine.num_negative_results_;
             changed += changes;
             edges = selected[applied - 1] + 1;
         }

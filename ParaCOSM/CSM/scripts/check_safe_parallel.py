@@ -60,16 +60,20 @@ def case(root, exe, query, labels, qlabels, seed, cycle, duplicates=False):
         trace = root/'trace'
         trace.unlink(missing_ok=True)
         log = subprocess.check_output(
-            [exe, '-q', root/'q', '-d', root/'d', '-u', root/'u', '-a', 'parallel_graphflow',
+            [exe, '-q', root/'q', '-d', root/'d', '-u', root/'u', '-a', algorithm,
              '-m', 'safe_parallel', '-t', str(threads), '--max-results', str(cap),
              '--report-initial', '0', '--auto-tuning', '0', '--print-prep', '0'],
             text=True, timeout=30, env=dict(os.environ, PCSM_SAFE_TRACE=str(trace)))
+        if algorithm != 'parallel_graphflow' and changes:
+            shape = 'tree' if algorithm == 'parallel_turboflux' else 'dag'
+            assert f'Index shape={shape} ' in log, log
         assert trace.read_text().splitlines() == expected, (seed, threads, cap, log)
         assert f'{count} positive matches.' in log.splitlines()
         assert 'algorithm=' + ('cycle' if cycle else 'dfs') in log
 
 
 if __name__ == '__main__':
+    algorithm = sys.argv[2] if len(sys.argv) > 2 else 'parallel_graphflow'
     with TemporaryDirectory() as tmp:
         root, exe = Path(tmp), sys.argv[1]
         for n in range(5, 11):

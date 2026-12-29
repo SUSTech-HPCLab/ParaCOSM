@@ -359,7 +359,7 @@ void SJTree::InitialMatching()
 
 void SJTree::AddEdge(uint v1, uint v2, uint label)
 {
-    data_.AddEdge(v1, v2, label);
+    if (!data_.AddEdge(v1, v2, label)) return;
 
     for (uint k = 0; k < order_es_.size(); k++)
     {

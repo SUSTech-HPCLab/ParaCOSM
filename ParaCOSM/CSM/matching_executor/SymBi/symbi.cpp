@@ -678,7 +678,7 @@ void SymBi::FindMatches(uint order_index, uint depth, std::vector<uint>& m, size
 
 void SymBi::AddEdge(uint v1, uint v2, uint label)
 {
-    data_.AddEdge(v1, v2, label); // add edge to data graph
+    if (!data_.AddEdge(v1, v2, label)) return; // add edge to data graph
 
     // enumerate all query edges that matches v1 --> v2
     for (uint u1 = 0; u1 < query_.NumVertices(); u1++)

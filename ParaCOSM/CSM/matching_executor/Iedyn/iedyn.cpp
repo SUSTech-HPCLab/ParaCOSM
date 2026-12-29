@@ -551,7 +551,7 @@ void IEDyn::CombineDeltaDCS()
 
 void IEDyn::AddEdge(uint v1, uint v2, uint label)
 {
-    data_.AddEdge(v1, v2, label);
+    if (!data_.AddEdge(v1, v2, label)) return;
 
     size_t num_results = 0ul;
     std::vector<uint> m(query_.NumVertices(), UNMATCHED);

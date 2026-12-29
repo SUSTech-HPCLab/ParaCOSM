@@ -55,3 +55,7 @@ add_test(NAME safe_update.incremental_counts
             "$<TARGET_FILE:csm>")
 set_tests_properties(safe_update.incremental_counts PROPERTIES LABELS safe_update RUN_SERIAL TRUE
     TIMEOUT 240 ENVIRONMENT "OMP_WAIT_POLICY=PASSIVE;PYTHONOPTIMIZE=0")
+
+foreach(algorithm IN ITEMS parallel_turboflux parallel_symbi)
+    add_safe_update_test(${algorithm} safe_parallel ${algorithm})
+endforeach()

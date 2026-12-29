@@ -258,6 +258,8 @@ static bool supported(const std::string& algorithm, const std::string& mode) {
     if (!modes.count(mode) || !algorithms.count(algorithm)) return false;
     if (algorithm == "parallel_newsp")
         return mode == "versioned" || mode.starts_with("gpu_bfs");
+    if (mode == "safe_parallel" && (algorithm == "parallel_turboflux" || algorithm == "parallel_symbi"))
+        return true;
     if (mode.starts_with("safe_")) return algorithm == "parallel_graphflow";
     return true;
 }
@@ -276,7 +278,9 @@ static uint64_t run_one_query(
 
     auto mm = make_matcher(algorithm, query_graph, data_graph, max_num_results, print_prep,
                            print_enum, homo, thread_num, auto_tuning, orders);
-    mm->Preprocessing();
+    auto* indexed = dynamic_cast<IndexedMatching*>(mm.get());
+    if (indexed && update_mode == "safe_parallel") indexed->PrepareSafeQuery();
+    else mm->Preprocessing();
 
     size_t num_v = 0, num_e = 0, unsafe = 0, count = 0, pos_last = 0, neg_last = 0;
     std::atomic_bool reach_time_limit{false};
@@ -509,7 +513,13 @@ int main(int argc, char *argv[])
     start = My_Get_Time();
     auto mm = make_matcher(algorithm, query_graph, data_graph, max_num_results, print_prep,
                            print_enum, homo, thread_num, auto_tuning, orders);
-    mm->Preprocessing();
+    auto* indexed = dynamic_cast<IndexedMatching*>(mm.get());
+    const bool compact = indexed && update_mode == "safe_parallel";
+    if (compact) {
+        try { indexed->PrepareSafeQuery(); }
+        catch (const std::exception& e) { std::cerr << e.what() << '\n'; return 2; }
+    }
+    if (!compact || report_initial) mm->Preprocessing();
     Print_Time("Preprocessing: ", start);
 
     if (report_initial || algorithm == "sj-tree")
@@ -592,7 +602,7 @@ int main(int argc, char *argv[])
             mm->PrintCounter();
 
             size_t num_edges = 0u, num_vertices = 0ul;
-            mm->GetMemoryCost(num_edges, num_vertices);
+            if (!compact) mm->GetMemoryCost(num_edges, num_vertices);
             std::cout << "\n# edges in index in total: " << num_edges;
             std::cout << "\n# vertices in index in total: " << num_vertices;
 

@@ -6,14 +6,14 @@
 #include <vector>
 
 #include "graph_storage/graph.h"
-#include "matching_executor/matching.h"
+#include "matching_executor/indexed_matching.h"
 #include "graph_storage/Threadpool.cpp"
 
 #include <tbb/concurrent_queue.h>
 #include "graph_storage/storage_hash_map.hpp"
 
 
-class Parrllel_SymBi : public matching
+class Parrllel_SymBi : public IndexedMatching
 {
 private:
     struct TreeNode {
@@ -167,7 +167,7 @@ private:
     void DeletionTopDown(uint u, uint u_c, uint v, uint v_c);
     void DeletionBottomUp(uint u, uint u_p, uint v, uint v_p);
 
-    bool Classify(uint v1, uint v2, uint label) override;
+
 
     void InsertionTopDown_para(uint u, uint u_c,  uint v_c, 
     std::queue<std::pair<uint, uint>> &Q1_para, std::queue<std::pair<uint, uint>> &Q2_para);

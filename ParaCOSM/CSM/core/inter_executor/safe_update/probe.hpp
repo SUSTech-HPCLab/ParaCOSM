@@ -279,6 +279,9 @@ struct Probe {
                 if (rows.labels[path[0]] != plan[0].label ||
                     rows.labels[path[1]] != plan[1].label)
                     continue;
+                if (support && (!(support[path[0]] & plan[0].role) ||
+                                !(support[path[1]] & plan[1].role)))
+                    continue;
                 if (rows.runs && (!fits(path[0], plan[0].need) || !fits(path[1], plan[1].need)))
                     continue;
                 if (routes.empty() || !joinPath<false>(plan.size() - 2, routes[i], path[0], path[1], 0))

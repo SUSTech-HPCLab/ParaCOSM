@@ -8,13 +8,13 @@
 #include <memory>
 
 #include "graph_storage/graph.h"
-#include "matching_executor/matching.h"
+#include "matching_executor/indexed_matching.h"
 
 #include <tbb/concurrent_queue.h>
 #include "graph_storage/storage_hash_map.hpp"
 #include "core/inner_executor/FindMatchesKernel.h"
 
-class Parallel_TurboFlux : public matching
+class Parallel_TurboFlux : public IndexedMatching
 {
 private:
     struct TreeNode {
@@ -164,7 +164,7 @@ private:
 
     void FindMatches(uint order_index, uint depth, std::vector<uint>& m, size_t &num_results);
 
-    bool Classify(uint v1, uint v2, uint label) override;
+
 
     void Parallel_FindMatches(uint order_index, uint depth, std::vector<uint>& m, size_t &num_results);
 

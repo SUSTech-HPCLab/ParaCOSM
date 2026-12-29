@@ -295,7 +295,7 @@ void Graphflow::AddEdge(uint v1, uint v2, uint label)
     // std::atomic<size_t> num_results{0};
     // std::atomic<bool> stop_flag{false};
 
-    data_.AddEdge(v1, v2, label);
+    if (!data_.AddEdge(v1, v2, label)) return;
 
     std::vector<uint> m(query_.NumVertices(), UNMATCHED);
 
