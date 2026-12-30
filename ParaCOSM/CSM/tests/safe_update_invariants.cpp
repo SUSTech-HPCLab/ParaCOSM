@@ -12,6 +12,28 @@ void require(bool ok, const char *message) {
         throw std::logic_error(message);
 }
 
+void testCost() {
+    SearchCost model;
+    model.handoff = 4096;
+    require(!model.batch(64, 128, 0, 0), "no helpers");
+    require(!model.batch(64, 0, 4, 0), "empty suffix");
+    require(!model.batch(0, 128, 4, 0), "no measured work");
+    require(!model.batch(32, 128, 4, 0), "unprofitable root split");
+    require(model.batch(32, 128, 4, 1) > 0, "profitable nested split");
+    require(model.batch(SIZE_MAX, 128, 4, 0) == 1, "cost overflow");
+    require(model.batch(64, 128, 4, 0) < model.batch(64, 128, 1, 0),
+            "more helpers should receive smaller batches");
+    JoinWindow::Domain d;
+    d.clear();
+    for (uint i = 0; i < 64; ++i) {
+        d.add(i * 1234567);
+        d.add(i * 1234567);
+    }
+    require(d.n == 64 && !d.lookup(17), "window membership");
+    for (uint i = 0; i < 64; ++i)
+        require(d.lookup(i * 1234567) == (uint64_t{1} << i), "wrong mask position");
+}
+
 void testClaims() {
     // Exhaust all forward/backward claim sequences on one full band and
     // a partial final band. A failed claim must never reopen a chunk.
@@ -95,6 +117,7 @@ void testWriteback() {
 } // namespace
 
 int main() {
+    testCost();
     testClaims();
     testTrials();
     testPrefix();

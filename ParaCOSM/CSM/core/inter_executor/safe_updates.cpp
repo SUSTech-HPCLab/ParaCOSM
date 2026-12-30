@@ -60,7 +60,8 @@ void InterExecutor::SafeUpdates(size_t& edges, size_t& changed, size_t& positive
         PreparedQuery plan(query, indexed ? indexed->SafeOrders() : gf->order_vs_, rows, types);
         const char* setting = std::getenv("PCSM_SAFE_DCS");
         const std::string_view columns = setting ? setting : "byte";
-        const bool adaptive = columns == "auto";
+        const bool modeled = columns == "cost";
+        const bool adaptive = modeled || columns == "auto";
         auto selected = selectUpdates(data_graph_, data_graph_.neighbors_, engine, rows, types,
                                       projection.width != 0, threads);
         const bool compact = plan.indexed && !projection.width && rows.vertices <= (1u << 21);
@@ -100,7 +101,10 @@ void InterExecutor::SafeUpdates(size_t& edges, size_t& changed, size_t& positive
 #endif
                        });
         const auto auxiliary = Clock::now();
-        if (policy.skew && !policy.factored)
+        if (modeled)
+            plan.cost = SearchCost(query, rows, delta, plan.plans, selected.size(), threads,
+                                   policy.factored, policy.skew);
+        if (modeled ? plan.cost.priority : policy.skew && !policy.factored)
             plan.priority = prioritize(rows, delta, layout, selected.size(), threads);
         // Short trees seldom amortize the extra two-hop row pass.
         if (projection.width && (!plan.forest.empty() || policy.deep) && query.NumVertices() >= 8 &&
@@ -118,8 +122,9 @@ void InterExecutor::SafeUpdates(size_t& edges, size_t& changed, size_t& positive
         if (indexed && !selected.empty()) {
             const auto start = Clock::now();
             if (!adaptive && columns != "byte" && columns != "bits")
-                throw std::invalid_argument("PCSM_SAFE_DCS expects byte, bits or auto");
-            const auto strategy = adaptive ? (policy.columns ? "bits" : "skip") : columns;
+                throw std::invalid_argument("PCSM_SAFE_DCS expects byte, bits, auto or cost");
+            const bool build = modeled ? plan.cost.columns && plan.routes.empty() : policy.columns;
+            const auto strategy = adaptive ? (build ? "bits" : "skip") : columns;
             if (strategy != "skip") {
                 CandidateDAG dag(query, rows, indexed->shape);
                 support.roles = strategy == "bits" ? dag.buildPacked(rows, delta, query, threads)
@@ -133,12 +138,19 @@ void InterExecutor::SafeUpdates(size_t& edges, size_t& changed, size_t& positive
             types.compile(plan.orders, inputTypes);
             if (adaptive && !selected.empty()) {
                 const auto start = Clock::now();
-                plan.intersections = std::make_unique<Intersections>();
-                plan.intersections->build(rows, delta, selected.size(), layout.band, threads);
+                plan.prepareTyped(rows, delta, selected.size(), layout.band, threads, modeled);
                 auxMs += elapsedMs(start);
             }
             plan.trials.reset(new Trial[plan.orders.size()]);
         }
+        if (modeled)
+            std::cout << "Index visits=" << plan.cost.visits << " peak=" << plan.cost.peak
+                      << " build=" << plan.cost.build << " avoid=" << plan.cost.avoid
+                      << " dense=" << plan.cost.dense << " bindings="
+                      << (plan.separator ? plan.separator->bindings.size() :
+                          plan.quotient ? plan.quotient->bindings.size() : 0)
+                      << " terms=" << (plan.quotient ? plan.quotient->terms.size() : 0)
+                      << " handoff=" << plan.cost.handoff << '\n';
         auto trace = openTrace();
         Pipeline pipeline(threads, selected.size());
         const double init_ms = elapsedMs(t0);

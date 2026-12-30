@@ -109,7 +109,7 @@ struct Intersections {
 
     void build(const Rows &rows, const Delta &delta, size_t updates, size_t band, size_t threads) {
         const auto &types = *rows.runs;
-        collect(rows, types, threads);
+
         if (!small || updates > (1u << 22))
             return;
         // A unique terminal type cannot also be an edge from this

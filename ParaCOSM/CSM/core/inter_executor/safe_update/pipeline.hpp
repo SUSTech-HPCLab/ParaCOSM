@@ -15,6 +15,7 @@ inline double elapsedMs(Clock::time_point start) {
 
 struct alignas(64) Timing {
     double search = 0, start = 0, finish = 0;
+    size_t joins = 0;
 };
 
 struct Pipeline {
@@ -29,22 +30,16 @@ struct Pipeline {
         : threads(threads), jobs(threads), remoteJobs(threads), advances(threads), loads(threads),
           timing(threads), counts(new size_t[updates]) {}
 
-    void run(const PreparedQuery &plan, const Rows &rows, const Support &support,
+    template<class Commit>
+    void runAnchors(const PreparedQuery &plan, const Rows &rows, const Support &support,
              const LeafIndex &index, Delta &delta, Domains &domains, const ReplayLayout &layout,
              std::span<const uint> selected, size_t cap, std::atomic_bool &stop,
-             RowWriter &writer, Clock::time_point t0) {
+             RowWriter &writer, Clock::time_point t0, Commit commitRows) {
         const auto &stream = rows.data.updates_vec_;
         const size_t band = layout.band, grain = layout.grain;
         const size_t bands = delta.seeds.size() + 1;
         const size_t chunks = (selected.size() + grain - 1) / grain;
         PartitionQueues queues(bands, domains.ids.size(), chunks, band / grain);
-        auto commitRows = [&](size_t tid) {
-            const double start = elapsedMs(t0);
-            if (writer.commit()) {
-                timing[tid].start = start;
-                timing[tid].finish = elapsedMs(t0);
-            }
-        };
         std::vector<std::atomic<uint8_t>> claimed(chunks);
         auto unclaimed = [](const auto &flag) { return flag.load(std::memory_order_relaxed) == 0; };
 #pragma omp parallel num_threads(threads)
@@ -57,6 +52,7 @@ struct Pipeline {
                 worker.index = plan.intersections.get();
             worker.arms = plan.arms.get();
             worker.coarse = !plan.priority.empty();
+            worker.model = plan.cost.handoff ? &plan.cost : nullptr;
             worker.forest = plan.forest.empty() ? nullptr : plan.forest.data();
             if (!index.copies.empty())
                 worker.projected = index.copies[home].get();
@@ -136,13 +132,39 @@ struct Pipeline {
                 if (writer.started() || std::none_of(claimed.begin(), claimed.end(), unclaimed))
                     commitRows(tid);
             });
+            timing[tid].joins = worker.joins;
         }
 
         for (auto &t : timing)
             search_ms = std::max(search_ms, t.search);
         const size_t complete = std::find_if(claimed.begin(), claimed.end(), unclaimed) - claimed.begin();
         applied = std::min(selected.size(), complete * grain);
-        repairPrefix(delta, rows.vertices, stream, selected, applied);
+    }
+
+    void run(const PreparedQuery &plan, const Rows &rows, const Support &support,
+             const LeafIndex &index, Delta &delta, Domains &domains, const ReplayLayout &layout,
+             std::span<const uint> selected, size_t cap, std::atomic_bool &stop,
+             RowWriter &writer, Clock::time_point t0) {
+        auto commitRows = [&](size_t tid) {
+            const double start = elapsedMs(t0);
+            if (writer.commit()) {
+                timing[tid].start = start;
+                timing[tid].finish = elapsedMs(t0);
+            }
+        };
+        auto done = [&](int tid) { timing[tid].search = elapsedMs(t0); };
+        if (plan.quotient) {
+            applied = plan.quotient->run(rows, delta, selected.size(), cap, stop, counts.get(), jobs, done);
+            search_ms = elapsedMs(t0);
+        } else if (plan.separator) {
+            applied = plan.separator->run(rows, delta, selected.size(), layout.band, cap, stop,
+                                          threads, counts.get(), jobs, done);
+            search_ms = elapsedMs(t0);
+        } else {
+            runAnchors(plan, rows, support, index, delta, domains, layout, selected, cap, stop,
+                       writer, t0, commitRows);
+        }
+        repairPrefix(delta, rows.vertices, rows.data.updates_vec_, selected, applied);
         if (!writer.started()) {
 #pragma omp parallel num_threads(threads)
             { commitRows(omp_get_thread_num()); }
@@ -182,13 +204,14 @@ struct Pipeline {
                 throw std::logic_error("search kernels disagree on a sampled prefix");
             alternate += trials[i].choice.load() == 1;
             trained += trials[i].choice.load() >= 0;
-            if (support.roles || delta.runs)
+            if ((support.roles && !plan.cost.handoff) || delta.runs)
                 pairedSamples += trials[i].done.load();
             fallbacks += trials[i].fallback.load();
         }
         double lag = 0, sumLag = 0;
-        size_t active = 0;
+        size_t active = 0, joins = 0;
         for (size_t i = 0; i < timing.size(); ++i) {
+            joins += timing[i].joins;
             if (!jobs[i])
                 continue;
             ++active;
@@ -212,7 +235,7 @@ struct Pipeline {
                   << " trained=" << trained << " paired_samples=" << pairedSamples << " fallbacks=" << fallbacks
                   << " alternate=" << alternate << " head_slots=" << headCount << " partitions=" << bands
                   << " advances=" << std::accumulate(advances.begin(), advances.end(), size_t{0})
-                  << " splits=" << helpers.splits << " shared=" << helpers.shared << " stolen=" << helpers.stolen
+                  << " joins=" << joins << " splits=" << helpers.splits << " shared=" << helpers.shared << " stolen=" << helpers.stolen
                   << " nested=" << helpers.nested << " nested_candidates=" << helpers.nestedCandidates
                   << " relayed=" << helpers.relayed << " max_level=" << helpers.maxLevel
                   << " remote_candidates=" << helpers.remoteCandidates << " remote_borrows=" << helpers.remoteBorrows
@@ -222,7 +245,7 @@ struct Pipeline {
                   << " writers=" << writers << std::setprecision(10)
                   << " search=" << search_ms << " write=" << match_ms - search_ms
                   << " span_ms=" << std::max(0., last - first) << " begin_ms=" << first << " end_ms=" << last
-                  << " algorithm=" << (plan.routes.empty() ? "dfs" : "cycle") << " init=" << init_ms
+                  << " algorithm=" << plan.kernel() << " init=" << init_ms
                   << " pipeline=" << match_ms << " tail=" << commit_ms << std::setprecision(precision) << '\n';
     }
 };

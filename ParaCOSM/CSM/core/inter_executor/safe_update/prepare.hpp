@@ -1,6 +1,7 @@
 #pragma once
 
 #include "probe.hpp"
+#include "quotient.hpp"
 #include "matching_executor/matching.h"
 
 namespace paracosm::safe_update {
@@ -42,6 +43,9 @@ inline StreamInfo validateStream(const Graph &graph, bool parallel, size_t threa
 }
 
 struct PreparedQuery {
+    SearchCost cost;
+    std::unique_ptr<Separator> separator;
+    std::unique_ptr<Quotient> quotient;
     Orders orders;
     std::vector<Plan> plans, alternatives;
     std::vector<Directions> routes;
@@ -81,6 +85,34 @@ struct PreparedQuery {
         }
         if (rows.runs && types.vl != 1)
             markTypedRequirements(types);
+    }
+
+    const char *kernel() const {
+        if (quotient)
+            return "quotient";
+        if (separator)
+            return "separator";
+        return routes.empty() ? "dfs" : "cycle";
+    }
+
+    void prepareTyped(const Rows &rows, const Delta &delta, size_t n, size_t band, size_t threads,
+                      bool modeled) {
+        intersections = std::make_unique<Intersections>();
+        intersections->collect(rows, *rows.runs, threads);
+        if (modeled && intersections->small) {
+            cost.refine(rows, delta, *intersections, n, threads);
+            if (cost.visits) {
+                separator = std::make_unique<Separator>();
+                if (separator->prepare(*intersections, rows, delta, n, threads, cost.visits))
+                    return;
+                separator.reset();
+                quotient = std::make_unique<Quotient>();
+                if (quotient->prepare(*intersections, rows, delta, n, threads, cost.visits))
+                    return;
+                quotient.reset();
+            }
+        }
+        intersections->build(rows, delta, n, band, threads);
     }
 
     // Extract suffixes only after orderLeaves has settled each plan.

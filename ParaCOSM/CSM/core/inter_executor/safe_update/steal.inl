@@ -29,7 +29,7 @@ inline bool Probe::donate(std::span<const Step> plan, size_t d, Required pivot,
     // the residual-work test bounded even on very wide frontiers.
     const size_t cost = std::max<size_t>(1, spent / sampled);
     const size_t threshold = (level ? 1024u : 4096u) * (coarse ? 16u : 1u);
-    if (cost <= (threshold - 1) / candidates.size())
+    if (cost <= ((model ? 1024u : threshold) - 1) / candidates.size())
         return false;
     auto &p = *pool;
     std::unique_lock guard(p.lock, std::try_to_lock);
@@ -40,7 +40,10 @@ inline bool Probe::donate(std::span<const Step> plan, size_t d, Required pivot,
     // Snapshot under the lock. Later changes in idle count affect
     // only load balance, never which candidates belong to this job.
     job.fanout = 1 + p.idle;
-    job.grain = std::clamp<size_t>(512 / cost, 1, 8);
+    job.grain = model ? model->batch(cost, candidates.size(), p.idle, level)
+                      : std::clamp<size_t>(512 / cost, 1, 8);
+    if (!job.grain)
+        return false;
     p.offer = &job;
     p.available.store(false, std::memory_order_relaxed);
     ++p.splits;

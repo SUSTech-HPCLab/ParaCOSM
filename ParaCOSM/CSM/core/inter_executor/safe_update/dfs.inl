@@ -154,6 +154,10 @@ inline size_t Probe::excluded(uint u, const Step &middle, const Step &last) cons
 }
 
 inline void Probe::expand(std::span<const Step> plan, size_t d) {
+    if (model && model->dense && d <= 4 && d + 4 <= plan.size() &&
+        (work >= 128 || rows.neighbors(path[plan[d].back.front().parent], plan[d].label).size() >= 6) &&
+        joinWindow(plan, d))
+        return;
     // The suffix key includes both bound endpoints (or fixed anchors).
     // All other prefix vertices excluded by the path join can only
     // conflict with a same-label vertex, already included in the key.

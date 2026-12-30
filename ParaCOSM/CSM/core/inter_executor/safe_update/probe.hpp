@@ -1,6 +1,7 @@
 #pragma once
 
-#include "delta.hpp"
+#include "cost.hpp"
+#include "window.hpp"
 #include "trial.hpp"
 #include "arms.hpp"
 #include "intersections.hpp"
@@ -15,6 +16,10 @@ struct Probe {
     unsigned level = 0;
     bool borrower = false;
     bool coarse = false;
+    std::unique_ptr<JoinWindow> window;
+    size_t joins = 0;
+    bool joinWindow(std::span<const Step> plan, size_t d);
+    const SearchCost *model = nullptr;
     size_t work = 0;
     // Soft local work limit for the alternative during calibration.
     // An aborted tally is discarded before crediting this anchor.
@@ -273,7 +278,10 @@ struct Probe {
                 extend(other ? alternative[index] : plans[index], 2);
             };
             auto &trial = trials[index];
-            if (support) {
+            // Paired calibration can abandon a productive alternative
+            // after a single high-fanout prefix. The cost policy samples
+            // whole updates in alternation, including on packed columns.
+            if (support && !model) {
                 const auto started = work;
                 trial.paired(total, cap, [&](bool other, bool warmup) {
                     // A depth has a different meaning under each order.
@@ -334,6 +342,7 @@ struct Probe {
 
 #include "forest.inl"
 #include "leaf.inl"
+#include "window.inl"
 #include "dfs.inl"
 #include "steal.inl"
 #include "cycle.inl"
