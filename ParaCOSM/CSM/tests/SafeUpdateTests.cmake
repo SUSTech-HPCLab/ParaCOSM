@@ -24,7 +24,7 @@ endfunction()
 
 foreach(test IN ITEMS batch_labels safe_parallel safe_updates safe_init partitions
         parallel_write replay adaptive projection factors leaf_runs locality
-        multicycle suffix split recursive auto_dcs cost replay_indexes)
+        multicycle suffix split recursive auto_dcs cost quotient replay_indexes)
     add_safe_update_test(${test} ${test})
 endforeach()
 
@@ -56,8 +56,9 @@ add_test(NAME safe_update.incremental_counts
 set_tests_properties(safe_update.incremental_counts PROPERTIES LABELS safe_update RUN_SERIAL TRUE
     TIMEOUT 240 ENVIRONMENT "OMP_WAIT_POLICY=PASSIVE;PYTHONOPTIMIZE=0")
 
-foreach(algorithm IN ITEMS parallel_turboflux parallel_symbi)
+foreach(algorithm IN ITEMS parallel_turboflux parallel_symbi parallel_newsp parallel_calig)
     add_safe_update_test(${algorithm} safe_parallel ${algorithm})
+    set_property(TEST safe_update.${algorithm} APPEND PROPERTY ENVIRONMENT PCSM_SAFE_DCS=byte)
     add_safe_update_test(${algorithm}_bits safe_parallel ${algorithm})
     add_safe_update_test(${algorithm}_auto safe_parallel ${algorithm})
     add_safe_update_test(${algorithm}_cost safe_parallel ${algorithm})

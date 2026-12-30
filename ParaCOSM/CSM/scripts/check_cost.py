@@ -94,7 +94,7 @@ def graph(labels, edges):
     )
 
 
-def check(exe, root, data, kernel, cap, threads, expected=None, uses_window=None):
+def check(exe, root, data, kernel, cap, threads, expected=None, uses_window=None, sliced=False, cached=False):
     colors, labels, pattern, base, changes = data
     (root / "d").write_text(graph(colors, base))
     (root / "q").write_text(graph(labels, pattern))
@@ -102,7 +102,7 @@ def check(exe, root, data, kernel, cap, threads, expected=None, uses_window=None
     if expected is None:
         expected = list(oracle(data, cap))
     trace = root / "trace"
-    for algo in ("parallel_turboflux", "parallel_symbi"):
+    for algo in ("parallel_turboflux", "parallel_symbi", "parallel_newsp", "parallel_calig"):
         trace.unlink(missing_ok=True)
         env = dict(os.environ, PCSM_SAFE_TRACE=str(trace), PCSM_SAFE_VERIFY="1", PCSM_SAFE_DCS="cost")
         log = subprocess.check_output(
@@ -112,6 +112,10 @@ def check(exe, root, data, kernel, cap, threads, expected=None, uses_window=None
             env=env, text=True, timeout=30,
         )
         assert kernel in log, log
+        if cached:
+            assert int(re.search(r"\bcached_endpoints=(\d+)", log)[1]) > 0, log
+        if sliced:
+            assert int(re.search(r"\bslices=(\d+)", log)[1]) > 1, log
         if uses_window is not None:
             assert (int(re.search(r"\bjoins=(\d+)", log)[1]) > 0) == uses_window, log
         got = trace.read_text().splitlines()

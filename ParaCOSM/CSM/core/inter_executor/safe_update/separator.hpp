@@ -28,7 +28,7 @@ struct SmallBindings {
         }
     }
 
-    bool collect(const Intersections &index, const EdgeRuns &types) {
+    bool collect(const Intersections &index, const EdgeRuns &types, bool allowEmpty = false) {
         size_t product = 1;
         for (uint m = index.small; m; m &= m - 1) {
             uint i = std::countr_zero(m);
@@ -40,7 +40,7 @@ struct SmallBindings {
             }
         }
         const uint free = types.all ^ fixed;
-        if (!fixed || !free || std::popcount(free) > 9)
+        if ((!fixed && !allowEmpty) || !free || std::popcount(free) > (allowEmpty ? 10 : 9))
             return false;
         for (uint m = fixed; m; m &= m - 1) {
             uint i = std::countr_zero(m);
@@ -78,7 +78,7 @@ struct Separator : SmallBindings {
         }
     };
     std::vector<Term> terms;
-    void compile(uint rest, Term t) {
+    void compile(const EdgeRuns &types, uint rest, Term t) {
         if (!rest) {
             terms.push_back(t);
             return;
@@ -88,6 +88,16 @@ struct Separator : SmallBindings {
         for (uint b = rest; b; b = (b - 1) & rest) {
             if (!(b & first))
                 continue;
+            // A block assigns all its roles to one data vertex. A pair
+            // of disjoint full-stream domains makes the entire term zero.
+            uint common = ~0u, needed = 0;
+            for (uint m = b; m; m &= m - 1) {
+                uint mask = roles[std::countr_zero(m)];
+                common &= types.conflict[std::countr_zero(mask)];
+                needed |= mask;
+            }
+            if (needed & ~common)
+                continue;
             Term next = t;
             for (int k = 1; k < std::popcount(b); ++k)
                 next.coefficient *= -k;
@@ -95,7 +105,7 @@ struct Separator : SmallBindings {
                 next.inner[next.ni++] = b;
             else
                 next.outer[next.no++] = b;
-            compile(rest ^ b, next);
+            compile(types, rest ^ b, next);
         }
     }
 
@@ -134,7 +144,7 @@ struct Separator : SmallBindings {
                 }
                 ++count;
             }
-            compile((1u << count) - 1, {});
+            compile(types, (1u << count) - 1, {});
             return !bindings.empty();
         }
         return false;
@@ -148,7 +158,9 @@ struct Separator : SmallBindings {
         const size_t tuples = bindings.size();
         if (n > (1u << 25) / tuples)
             return false;
-        parts = std::min(delta.seeds.size() + 1, (threads + tuples - 1) / tuples);
+        // Boundaries are independent of the DFS replay snapshots. A
+        // binding needs enough updates to amortize each extra partition.
+        parts = std::min(std::max<size_t>(1, n / 8192), (threads + tuples - 1) / tuples);
         // Bound the duplicated scans, per-binding partial results and
         // centre tables. Reject broad spokes before the first search.
         if (visits < tuples * (n + rows.vertices))
@@ -197,8 +209,9 @@ struct Separator : SmallBindings {
             }
         }
         if (!centers || candidates.empty() ||
-            size_t(centers) * (1u << count) * std::min(threads, parts * tuples) > (1u << 27))
+            size_t(centers + 1) * (1u << count) * tuples > (1u << 27))
             return false;
+        parts = std::min(parts, (size_t{1} << 27) / (size_t(centers + 1) * (1u << count) * tuples));
         // Per-block sums fit in 64 bits (2^24 * 128^3). Products
         // and signed inclusion-exclusion are modulo 2^128. The final
         // nonnegative difference fits exactly by this conservative bound.
@@ -227,12 +240,12 @@ struct Separator : SmallBindings {
         const Delta &delta;
         const Binding &bound;
         std::vector<uint64_t> tables;
-        uint64_t global[1 << width]{};
+        uint64_t *global;
         std::vector<Wide> sums;
 
         State(const Separator &plan, const Rows &rows, const Delta &delta, const Binding &values)
             : s(plan), rows(rows), delta(delta), bound(values),
-              tables(size_t(s.centers) << s.count), sums(s.terms.size()) {}
+              tables(size_t(s.centers + 1) << s.count), global(table(s.centers)), sums(s.terms.size()) {}
 
         void add(Row &r, uint y, uint slot) const {
             const uint mask = rows.masks[y];
@@ -320,23 +333,24 @@ struct Separator : SmallBindings {
         }
         uint64_t *table(uint i) { return tables.data() + (size_t(i) << s.count); }
 
-        void restore(size_t part) {
-            for (auto x : s.candidates) {
-                const uint key = delta.sparse ? delta.scratch[x] + 1u : x;
+        void base(size_t part) {
+            size_t begin = s.candidates.size() * part / s.parts;
+            size_t end = s.candidates.size() * (part + 1) / s.parts;
+            for (size_t p = begin; p < end; ++p) {
+                uint x = s.candidates[p];
                 Row r;
-                read(r, x, part ? delta.seeds[part - 1][key] : Delta::none);
+                read(r, x, Delta::none);
                 auto w = weights(r, rows.masks[x]);
                 update(global, w, 0, true);
                 for (uint i = 0; i < r.n; ++i)
                     update(table(r.adjacent[i].id), w, r.adjacent[i].mask, true);
             }
-            for (uint i = 0; i < s.centers; ++i)
-                aggregate(table(i), true);
         }
 
         // Each incoming edge can change exactly one spoke row, since
         // the spoke and hub domains are disjoint. Its predecessor head
         // gives the exact old row, even in a nonzero replay partition.
+        template<bool measure>
         bool advance(size_t j) {
             auto pair = delta.links.get() + 2 * j;
             uint side = (rows.masks[pair[0].to] & s.spokes) ? 1 : 0;
@@ -353,9 +367,9 @@ struct Separator : SmallBindings {
                 if (!s.eligible[slot])
                     return false;
                 auto *row = table(s.id[y]);
-                aggregate(row, false);
+                if constexpr (measure) aggregate(row, false);
                 update(row, old, s.eligible[slot], true);
-                aggregate(row, true);
+                if constexpr (measure) aggregate(row, true);
             } else {
                 add(r, y, slot);
                 auto next = weights(r, mask);
@@ -366,43 +380,90 @@ struct Separator : SmallBindings {
                 for (uint i = 0; i < r.n; ++i) {
                     auto [id, allowed] = r.adjacent[i];
                     auto *row = table(id);
-                    aggregate(row, false);
+                    if constexpr (measure) aggregate(row, false);
                     update(row, old, allowed, false);
                     update(row, next, allowed, true);
-                    aggregate(row, true);
+                    if constexpr (measure) aggregate(row, true);
                 }
             }
             return true;
         }
     };
 
-    // Different bindings contribute disjoint sets of matches. Saturate
-    // only differences, never the two totals that are subtracted.
+    // A spoke row has its own immutable predecessor chain. Hence a block
+    // of insertions has an additive effect on the masses, even though the
+    // final match count is nonlinear. Compute that effect independently
+    // of the starting table, then scan before evaluating any products.
+    using States = std::vector<std::unique_ptr<State>>;
+    void scan(States &states, bool reduceBase) const {
+        const size_t words = size_t(centers + 1) << count;
+        constexpr size_t tile = 256;
+        const size_t blocks = (words + tile - 1) / tile;
+#pragma omp for schedule(static)
+        for (size_t k = 0; k < blocks * bindings.size(); ++k) {
+            const size_t first = k / blocks * parts;
+            const size_t lo = k % blocks * tile, hi = std::min(words, lo + tile);
+            for (size_t i = 1; i < parts; ++i) {
+                auto *prev = states[first + (reduceBase ? 0 : i - 1)]->tables.data();
+                auto *cur = states[first + i]->tables.data();
+                for (size_t j = lo; j < hi; ++j) {
+                    if (reduceBase) {
+                        prev[j] += cur[j];
+                        cur[j] = 0;
+                    } else {
+                        cur[j] += prev[j];
+                    }
+                }
+            }
+        }
+    }
+
     template<class Done>
-    size_t run(const Rows &rows, const Delta &delta, size_t n, size_t band, size_t cap,
+    size_t run(const Rows &rows, const Delta &delta, size_t n, size_t cap,
                std::atomic_bool &stop, size_t threads, size_t *counts, std::vector<size_t> &jobs, Done done) const {
-        size_t bands = delta.seeds.size() + 1;
+        States states(parts * bindings.size());
         std::unique_ptr<size_t[]> partial(new size_t[n * bindings.size()]);
 #pragma omp parallel num_threads(threads)
         {
+            if (parts > 1) {
+#pragma omp for schedule(static)
+                for (size_t k = 0; k < states.size(); ++k) {
+                    states[k] = std::make_unique<State>(*this, rows, delta, bindings[k / parts]);
+                    states[k]->base(k % parts);
+                }
+                scan(states, true);
+#pragma omp for schedule(static)
+                for (size_t k = 0; k < states.size(); ++k) {
+                    size_t part = k % parts;
+                    if (part)
+                        for (size_t j = n * (part - 1) / parts; j < n * part / parts && !stop; ++j)
+                            states[k]->advance<false>(j);
+                }
+                scan(states, false);
+            }
 #pragma omp for schedule(dynamic, 1) nowait
-            for (size_t k = 0; k < parts * bindings.size(); ++k) {
+            for (size_t k = 0; k < states.size(); ++k) {
                 if (stop)
                     continue;
-                size_t first = k % parts * bands / parts;
-                size_t end = std::min(n, (k % parts + 1) * bands / parts * band);
-                State state(*this, rows, delta, bindings[k / parts]);
-                state.restore(first);
+                size_t first = n * (k % parts) / parts, end = n * (k % parts + 1) / parts;
+                // A whole binding can build and consume its private
+                // state immediately without a cross-team barrier.
+                if (parts == 1) {
+                    states[k] = std::make_unique<State>(*this, rows, delta, bindings[k]);
+                    states[k]->base(0);
+                }
+                State &state = *states[k];
+                for (uint c = 0; c < centers; ++c)
+                    state.aggregate(state.table(c), true);
                 Wide last = state.total();
                 size_t *out = partial.get() + k / parts * n;
-                for (size_t j = first * band; j < end && !stop; ++j) {
-                    Wide next = state.advance(j) ? state.total() : last;
+                for (size_t j = first; j < end && !stop; ++j) {
+                    Wide next = state.advance<true>(j) ? state.total() : last;
                     out[j] = std::min<Wide>(cap, next - last);
                     last = next;
                 }
-                // Account for one output per insertion across all the
-                // partial contributions, with integer remainders assigned once.
-                size_t length = end - first * band;
+                states[k].reset();
+                size_t length = end - first;
                 jobs[omp_get_thread_num()] += length / bindings.size() +
                     (k / parts < length % bindings.size());
             }

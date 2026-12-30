@@ -2,6 +2,10 @@
 #include "utils/globals.h"
 #include "matching_executor/Parallel_TurboFlux/parallel_turboflux.h"
 #include "matching_executor/Parallel_SymBi/parallel_symbi.h"
+#ifdef SAFE_PROFILES
+#include "matching_executor/Parallel_CaLiG/parallel_calig_class.h"
+#include "matching_executor/Parallel_NewSP/newsp_adapter.h"
+#endif
 #include <memory>
 #include <sys/resource.h>
 #include <sys/wait.h>
@@ -71,6 +75,12 @@ static int trial(Resident& g, char **argv) {
         m = std::make_unique<Parallel_TurboFlux>(q,g,UINT_MAX,false,false,false,t,0);
     else if (algorithm == "sb")
         m = std::make_unique<Parrllel_SymBi>(q,g,UINT_MAX,false,false,false,std::vector<std::vector<uint>>{},t,0);
+#ifdef SAFE_PROFILES
+    else if (algorithm == "ns")
+        m = std::make_unique<Parallel_NewSP_Adapter>(q,g,UINT_MAX,false,false,false,t,0);
+    else if (algorithm == "cg")
+        m = std::make_unique<Parallel_CaLiG>(q,g,UINT_MAX,false,false,false,t,0);
+#endif
     else if (algorithm == "gf")
         m = std::make_unique<Parallel_Graphflow>(q,g,UINT_MAX,false,false,false,t,0);
     else return 2;

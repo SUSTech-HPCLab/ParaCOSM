@@ -172,12 +172,11 @@ static bool supported(const std::string& algorithm, const std::string& mode) {
         "parallel_calig", "parallel_newsp"
     };
     if (!modes.count(mode) || !algorithms.count(algorithm)) return false;
+    if (mode == "safe_parallel") return algorithm.starts_with("parallel_");
     if (algorithm == "parallel_newsp")
         return mode == "versioned" || mode.starts_with("gpu_bfs");
     if (mode == "versioned" || mode.starts_with("gpu"))
         return algorithm.starts_with("parallel_");
-    if (mode == "safe_parallel" && (algorithm == "parallel_turboflux" || algorithm == "parallel_symbi"))
-        return true;
     if (mode.starts_with("safe_")) return algorithm == "parallel_graphflow";
     return true;
 }
@@ -466,7 +465,14 @@ int main(int argc, char *argv[])
         try { indexed->PrepareSafeQuery(); }
         catch (const std::exception& e) { std::cerr << e.what() << '\n'; return 2; }
     }
-    if (!compact || report_initial) mm->Preprocessing();
+    // The native NewSP/CaLiG adapters have empty InitialMatching hooks.
+    // Count the base graph separately if the caller requested it.
+    std::unique_ptr<matching> base;
+    if (compact && report_initial && indexed->neighborhood()) {
+        base = make_matcher("parallel_graphflow", query_graph, data_graph, max_num_results,
+                            print_prep, print_enum, homo, thread_num, auto_tuning, orders);
+        base->Preprocessing();
+    } else if (!compact || report_initial) mm->Preprocessing();
     Print_Time("Preprocessing: ", start);
 
     if (report_initial || algorithm == "sj-tree")
@@ -474,15 +480,16 @@ int main(int argc, char *argv[])
         std::cout << "----------- Initial Matching ----------" << std::endl;
         
         start = My_Get_Time();
-        auto InitialFun = [&mm]()
+        auto InitialFun = [&mm, &base]()
         {
-            mm->InitialMatching();
+            (base ? base : mm)->InitialMatching();
         };
         execute_with_time_limit(InitialFun, initial_time_limit, reach_time_limit);
         Print_Time("Initial Matching: ", start);
         
         size_t num_results = 0ul;
-        mm->GetNumInitialResults(num_results);
+        (base ? base : mm)->GetNumInitialResults(num_results);
+        base.reset();
         std::cout << num_results << " matches. \n";
 
         if (reach_time_limit) return 1;

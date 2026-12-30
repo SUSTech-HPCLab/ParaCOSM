@@ -1,136 +1,180 @@
 #pragma once
 
 #include "separator.hpp"
+#include "cycle_pairs.hpp"
+#include "sparse_core.hpp"
+#include <map>
+#include <memory>
 
 namespace paracosm::safe_update {
 
-// After fixing a small separator, quotient the remaining pattern by
-// possible equalities of data vertices. When every nonzero quotient is
-// a forest, maintain one product of tree counts per inclusion-exclusion
-// term. Larger/cyclic cases are left to the ordinary anchored search.
+// Quotient the pattern by possible equalities after binding an optional
+// small separator. A term consists of tree products and at most one
+// weighted cyclic core. If any nonzero term exceeds the limits, discard
+// the entire plan and use ordinary anchored search.
 struct Quotient : SmallBindings {
-    static constexpr uint limit = 9, maxTerms = 32;
+    static constexpr uint limit = 10, maxTerms = 48;
+    struct Leaf {
+        uint column, roles, slot;
+        std::vector<uint> base;
+    };
+    std::vector<Leaf> leaves;
     struct Node {
+        uint leaf = UINT32_MAX;
         uint roles = 0, column = 0, parent = limit, children = 0, required = 0;
         uint8_t slot[32]{}, up = 0;
     };
+    using Core = SparseCore<limit>;
     struct Tree {
         Node nodes[limit];
         uint order[limit], size = 0, roots = 0;
         int sign = 1;
+        uint core = 0, adjacent[limit]{}, replay = 0;
+        // Endpoints followed by path interiors. A triangle has one
+        // interior and one direct edge (path[3] == limit).
+        uint ways = 2;
+        uint path[7]{limit, limit, limit, limit, limit, limit, limit};
+        uint anchor = limit, folded = 0;
+        bool open = false;
+        std::shared_ptr<const std::vector<Wide>> marginal;
+        std::shared_ptr<CyclePairs> pairs;
+        std::shared_ptr<Core> sparse;
+        bool empty() const {
+            return sparse ? sparse->tuples.empty() : pairs && pairs->keys.empty();
+        }
+
+        uint edge(uint i, uint j) const {
+            return nodes[i].slot[std::countr_zero(nodes[j].roles)];
+        }
+        bool changing(uint i) const { return nodes[i].required || nodes[i].children; }
     };
     struct Column {
-        std::vector<uint> vertices, id;
+        std::vector<uint> vertices;
+        std::unique_ptr<uint[]> id;
         uint maximum[17]{};
     };
     std::array<Column, 32> columns;
     std::vector<Tree> terms;
-    size_t workers = 0;
+    struct Job {
+        size_t task, slice, parts, cost;
+    };
+    std::vector<Job> schedule;
+    size_t workers = 0, partitions = 1, cycles = 0, cached = 0;
+    size_t folded = 0, open = 0, sparse = 0, shared = 0;
 
-    // A loop or two different types on one edge makes a term zero.
-    // Choose a high-degree root in each component, keeping propagation
-    // towards the roots on narrow rows. Store the reverse traversal.
-    bool orient(const EdgeRuns &types, Tree tree) {
-        uint adjacent[limit]{}, width[limit]{};
-        for (uint i = 0; i < tree.size; ++i) {
-            auto &node = tree.nodes[i];
-            node.column = std::countr_zero(node.roles);
-            for (uint m = node.roles; m; m &= m - 1) {
-                uint r = std::countr_zero(m);
-                if (columns[r].vertices.size() < columns[node.column].vertices.size())
-                    node.column = r;
-                const auto &role = types.roles[r];
-                if (role.adjacent & node.roles)
-                    return true;
-                node.required |= role.adjacent & fixed;
-                for (uint a = role.adjacent; a; a &= a - 1) {
-                    uint j = std::countr_zero(a);
-                    uint slot = role.slot[j];
-                    width[i] = std::max(width[i], columns[r].maximum[slot]);
-                    if (fixed & (1u << j)) {
-                        if (node.slot[j] && node.slot[j] != slot)
-                            return true;
-                        node.slot[j] = slot;
-                    } else {
-                        for (uint k = 0; k < tree.size; ++k) {
-                            auto &neighbor = tree.nodes[k];
-                            if (!(neighbor.roles & (1u << j)))
-                                continue;
-                            adjacent[i] |= 1u << k;
-                            uint key = std::countr_zero(neighbor.roles);
-                            if (node.slot[key] && node.slot[key] != slot)
-                                return true;
-                            node.slot[key] = slot;
-                        }
+    // Share one traversal of each row between all eligible roles. Stable
+    // block offsets let the full team build even a single large column.
+    void buildColumns(const Rows &rows, const Delta &delta, uint free, size_t threads) {
+        constexpr size_t block = 4096;
+        size_t blocks = (rows.vertices + block - 1) / block;
+        using Histogram = std::array<uint, 32>;
+        std::vector<Histogram> offsets(blocks + 1);
+#pragma omp parallel num_threads(threads)
+        {
+            uint largest[32][17]{};
+#pragma omp for schedule(static)
+            for (size_t b = 0; b < blocks; ++b) {
+                auto &counts = offsets[b + 1];
+                const size_t end = std::min(rows.vertices, (b + 1) * block);
+                for (size_t v = b * block; v < end; ++v) {
+                    uint mask = rows.masks[v] & free;
+                    if (!mask)
+                        continue;
+                    uint degree[17]{};
+                    for (uint p = delta.scratch[v]; p != Delta::none; p = delta.links[p].next)
+                        ++degree[rows.runs->code(0, 0, delta.links[p].edge)];
+                    for (uint c = 1; c <= rows.runs->maxWidth; ++c)
+                        degree[c] += rows.neighbors(v, c).size();
+                    for (; mask; mask &= mask - 1) {
+                        uint i = std::countr_zero(mask);
+                        ++counts[i];
+                        for (uint c = 1; c <= rows.runs->maxWidth; ++c)
+                            largest[i][c] = std::max(largest[i][c], degree[c]);
                     }
                 }
             }
-        }
-        uint pending = (1u << tree.size) - 1, end = 0;
-        while (pending) {
-            uint root = std::countr_zero(pending);
-            for (uint m = pending; m; m &= m - 1) {
+#pragma omp critical(quotient_width)
+            for (uint m = free; m; m &= m - 1) {
                 uint i = std::countr_zero(m);
-                if (width[i] > width[root])
-                    root = i;
+                for (uint c = 1; c <= rows.runs->maxWidth; ++c)
+                    columns[i].maximum[c] = std::max(columns[i].maximum[c], largest[i][c]);
             }
-            tree.roots |= 1u << root;
-            uint begin = end;
-            tree.order[end++] = root;
-            pending ^= 1u << root;
-            while (begin < end) {
-                uint i = tree.order[begin++];
-                auto &node = tree.nodes[i];
-                for (uint m = adjacent[i]; m; m &= m - 1) {
-                    uint j = std::countr_zero(m);
-                    if (j == node.parent)
-                        continue;
-                    if (!(pending & (1u << j)))
-                        return false;
-                    auto &child = tree.nodes[j];
-                    child.parent = i;
-                    child.up = node.slot[std::countr_zero(child.roles)];
-                    if (columns[child.column].maximum[child.up] > 128)
-                        return false;
-                    node.children |= 1u << j;
-                    tree.order[end++] = j;
-                    pending ^= 1u << j;
-                }
+#pragma omp for schedule(dynamic)
+            for (int i = 0; i < 32; ++i) {
+                if (!(free & (1u << i)))
+                    continue;
+                for (size_t b = 0; b < blocks; ++b)
+                    offsets[b + 1][i] += offsets[b][i];
+                columns[i].vertices.resize(offsets.back()[i]);
+                // Only vertices with this role have an id. All readers
+                // must test their role mask before indexing the column.
+                columns[i].id.reset(new uint[rows.vertices]);
+            }
+#pragma omp for schedule(static)
+            for (size_t b = 0; b < blocks; ++b) {
+                auto next = offsets[b];
+                const size_t end = std::min(rows.vertices, (b + 1) * block);
+                for (uint v = b * block; v < end; ++v)
+                    for (uint m = rows.masks[v] & free; m; m &= m - 1) {
+                        uint i = std::countr_zero(m);
+                        columns[i].vertices[next[i]] = v;
+                        columns[i].id[v] = next[i]++;
+                    }
             }
         }
-        std::reverse(tree.order, tree.order + end);
-        terms.push_back(tree);
-        return terms.size() <= maxTerms;
     }
 
-    bool enumerate(const EdgeRuns &types, Tree &tree, uint pending) {
-        if (!pending)
-            return orient(types, tree);
-        uint i = std::countr_zero(pending), bit = 1u << i;
-        for (uint j = 0; j <= tree.size; ++j) {
-            auto &block = tree.nodes[j].roles;
-            if ((block & ~types.conflict[i]) || (block & types.roles[i].adjacent))
-                continue;
-            const int sign = tree.sign;
-            const bool fresh = !block;
-            if (fresh)
-                ++tree.size;
-            else
-                tree.sign *= -std::popcount(block);
-            block |= bit;
-            if (!enumerate(types, tree, pending ^ bit))
-                return false;
-            tree.sign = sign;
-            block ^= bit;
-            tree.size -= fresh;
+#include "core_plan.inl"
+
+#include "partitions.inl"
+
+    // A leaf without gates always sends a unit weight along its edges.
+    // Gather its base message once, shared across terms, bindings and
+    // slices. Tile by parent vertex so a single column can use the team.
+    void prepareLeaves(const Rows &rows, size_t threads) {
+        std::map<std::array<uint, 3>, uint> ids;
+        std::vector<std::pair<uint, size_t>> tiles;
+        constexpr size_t tile = 2048;
+        size_t budget = (size_t{256} << 20) / sizeof(uint);
+        for (auto &tree : terms) {
+            for (uint i = 0; i < tree.size; ++i) {
+                auto &node = tree.nodes[i];
+                if (node.parent == limit || tree.changing(i) || (tree.folded & (1u << i)))
+                    continue;
+                const uint col = tree.nodes[node.parent].column;
+                size_t size = columns[col].vertices.size();
+                const std::array<uint, 3> key{col, node.roles, node.up};
+                if (auto it = ids.find(key); it != ids.end()) {
+                    node.leaf = it->second;
+                    continue;
+                }
+                if (size > budget)
+                    continue;
+                budget -= size;
+                node.leaf = ids[key] = leaves.size();
+                leaves.push_back({col, node.roles, node.up, std::vector<uint>(size)});
+                for (size_t k = 0; k < size; k += tile)
+                    tiles.emplace_back(node.leaf, k);
+            }
         }
-        return true;
+#pragma omp parallel for num_threads(threads) schedule(dynamic, 1)
+        for (size_t job = 0; job < tiles.size(); ++job) {
+            auto [id, first] = tiles[job];
+            auto &leaf = leaves[id];
+            const auto &v = columns[leaf.column].vertices;
+            for (size_t k = first; k < std::min(first + tile, v.size()); ++k) {
+                uint sum = 0;
+                for (uint x : rows.neighbors(v[k], leaf.slot))
+                    sum += (rows.masks[x] & leaf.roles) == leaf.roles;
+                leaf.base[k] = sum;
+            }
+        }
     }
 
     bool prepare(const Intersections &index, const Rows &rows, const Delta &delta, size_t n,
                  size_t threads, uint64_t visits) {
         if (n < 8192 || n > (1u << 22) || rows.vertices > (1u << 23) ||
-            !collect(index, *rows.runs) || visits < 16 * bindings.size() * (rows.vertices + n))
+            !collect(index, *rows.runs, true) || visits < 2 * bindings.size() * (rows.vertices + n))
             return false;
         const auto &types = *rows.runs;
         uint free = types.all ^ fixed;
@@ -147,28 +191,10 @@ struct Quotient : SmallBindings {
                 if (types.conflict[std::countr_zero(m)] == (m & -m))
                     return false;
         }
-        // Materialize the column ids only once. Each table row in the
-        // incremental state is indexed by the narrowest constituent.
-#pragma omp parallel for num_threads(threads) schedule(dynamic)
-        for (int i = 0; i < 32; ++i) {
-            if (!(free & (1u << i)))
-                continue;
-            auto &col = columns[i];
-            col.id.resize(rows.vertices);
-            for (uint v = 0; v < rows.vertices; ++v) {
-                if (!(rows.masks[v] & (1u << i)))
-                    continue;
-                col.id[v] = col.vertices.size();
-                col.vertices.push_back(v);
-                uint extra[17]{};
-                for (uint p = delta.scratch[v]; p != Delta::none; p = delta.links[p].next)
-                    ++extra[types.code(0, 0, delta.links[p].edge)];
-                for (uint c = 1; c <= types.maxWidth; ++c)
-                    col.maximum[c] = std::max<uint>(col.maximum[c], rows.neighbors(v, c).size() + extra[c]);
-            }
-        }
+        buildColumns(rows, delta, free, threads);
         Tree tree;
-        if (!enumerate(types, tree, free) || terms.empty())
+        Classes classes(types, columns, free);
+        if (!enumerate(types, tree, free, classes) || terms.empty())
             return false;
         // The final term (no identifications) bounds the number
         // of distinct matches. Arithmetic in the quotient is modulo
@@ -180,199 +206,143 @@ struct Quotient : SmallBindings {
             size_t choices = columns[node.column].vertices.size();
             if (node.parent != limit)
                 choices = std::min<size_t>(choices, columns[full.nodes[node.parent].column].maximum[node.up]);
+            if ((full.core & (1u << i)) && full.path[0] != limit) {
+                // Use a spanning path through the core for the same bound.
+                uint x = full.path[0], y = full.path[1], z = full.path[2];
+                if (i != x) {
+                    uint p = i == y ? z : x;
+                    choices = std::min<size_t>(choices, columns[full.nodes[p].column].maximum[full.edge(i, p)]);
+                }
+            }
             if (__builtin_mul_overflow(bound, Wide(choices), &bound))
                 return false;
         }
+        for (const auto &term : terms)
+            cycles += term.core != 0 && !term.open;
+        if (std::any_of(terms.begin(), terms.end(), [](const Tree &t) { return t.core != 0; })) {
+            if (terms.size() * bindings.size() > 256)
+                return false;
+            if (!prepareCores(rows, delta, n, threads))
+                return false;
+        }
+        // Empty core support makes a whole term identically zero.
+        // Remove it before estimating occupancy or charging worker jobs.
+        std::erase_if(terms, [](const Tree &tree) { return tree.empty(); });
+        if (terms.empty()) {
+            workers = 1;
+            return true;
+        }
+        prepareLeaves(rows, threads);
         size_t memory = 0, work = 0;
         for (auto &term : terms) {
-            size_t bytes = 0;
+            folded += term.folded != 0;
+            open += term.open;
+            sparse += term.sparse != nullptr;
+            size_t bytes = term.pairs ? term.ways * sizeof(Wide) * term.pairs->keys.size() : 0;
+            if (term.sparse)
+                bytes += term.sparse->tuples.size();
+            if (term.pairs) {
+                size_t hubs = term.pairs->cached[0] + term.pairs->cached[1];
+                cached += hubs;
+                bytes += sizeof(Wide) * hubs;
+            }
             for (uint i = 0; i < term.size; ++i) {
                 auto &node = term.nodes[i];
+                if (term.folded & (1u << i))
+                    continue;
                 size_t size = columns[node.column].vertices.size();
                 work += size;
-                bytes += size * (sizeof(Wide) * std::popcount(node.children) + sizeof(uint));
+                if (node.required)
+                    bytes += size * sizeof(uint);
+                for (uint m = node.children; m; m &= m - 1) {
+                    const auto &child = term.nodes[std::countr_zero(m)];
+                    if (child.leaf == UINT32_MAX)
+                        bytes += size * sizeof(Wide);
+                    else if (types.changing & (1u << child.up))
+                        bytes += size * sizeof(uint);
+                }
             }
             memory = std::max(memory, bytes);
         }
         memory += rows.vertices * sizeof(uint) + n * sizeof(Wide);
-        workers = std::min({threads, terms.size() * bindings.size(), (size_t{2} << 30) / memory});
-        return workers && (work + n * terms.size()) * bindings.size() < 40000000 * workers;
+        const size_t tasks = terms.size() * bindings.size();
+        const size_t capacity = std::min(threads, (size_t{2} << 30) / memory);
+        if (!capacity || (work + n * terms.size()) * bindings.size() >= 40000000 * std::min(tasks, capacity))
+            return false;
+        // Split within a binding when the team would be underfilled.
+        // A large mutable child can dominate even a fully occupied wave:
+        // give these terms extra slices, dispatching the longest first.
+        const size_t bands = delta.seeds.size() + 1;
+        const size_t minimum = rows.vertices <= 65536 ? 8192 : 131072;
+        for (size_t task = 0; task < tasks; ++task) {
+            const auto &tree = terms[task % terms.size()];
+            size_t width = 1, base = 0;
+            for (uint i = 0; i < tree.size; ++i) {
+                const auto &node = tree.nodes[i];
+                const auto &col = columns[node.column];
+                base += col.vertices.size();
+                if (node.parent != limit && tree.changing(i))
+                    width = std::max<size_t>(width, col.maximum[node.up]);
+            }
+            size_t target = capacity / tasks;
+            if (width > 128 && tasks <= capacity * 2)
+                target = std::max(target, capacity / 8);
+            if (target > 1 && width >= 16)
+                target = std::bit_ceil(target);
+            size_t parts = std::clamp<size_t>(std::min(target, n / minimum), 1, bands);
+            partitions = std::max(partitions, parts);
+            const size_t cost = base + n / parts * width;
+            for (size_t s = 0; s < parts; ++s)
+                schedule.push_back({task, s, parts, cost});
+        }
+        std::stable_sort(schedule.begin(), schedule.end(),
+                         [](const Job &a, const Job &b) { return a.cost > b.cost; });
+        workers = std::min(capacity, schedule.size());
+        return true;
     }
 
-    struct State {
-        const Quotient &plan;
-        const Tree &tree;
-        const Rows &rows;
-        const Delta &delta;
-        const Binding &fixedValues;
-
-        // sum[i][u] counts all child-i completions at parent vertex u.
-        std::vector<Wide> sum[limit];
-        std::vector<uint> missing[limit], head;
-        Wide roots[limit]{};
-        uint gates[17]{}, links[17]{};
-
-        State(const Quotient &plan, const Tree &tree, const Rows &rows, const Delta &delta,
-              const Binding &values)
-            : plan(plan), tree(tree), rows(rows), delta(delta), fixedValues(values),
-              head(rows.vertices, Delta::none) {}
-
-        uint key(uint i, uint x) const {
-            return plan.columns[tree.nodes[i].column].id[x];
-        }
-        bool valid(uint i, uint x) const {
-            const auto roles = tree.nodes[i].roles;
-            return (rows.masks[x] & roles) == roles;
-        }
-        Wide product(uint i, uint k, uint exclude = limit) const {
-            if (tree.nodes[i].required && missing[i][k])
-                return 0;
-            Wide value = 1;
-            for (uint m = tree.nodes[i].children & ~(1u << exclude); m; m &= m - 1)
-                value *= sum[std::countr_zero(m)][k];
-            return value;
-        }
-
-        // All ancestors still see the old adjacency. If two nodes can
-        // use the new edge, the upper occurrence is handled afterwards
-        // in postorder with the updated child count.
-        void increase(uint i, uint y, Wide value) {
-            uint p = tree.nodes[i].parent;
-            if (!valid(p, y))
-                return;
-            uint k = key(p, y);
-            sum[i][k] += value;
-            propagate(p, y, value * product(p, k, i));
-        }
-        void propagate(uint i, uint x, Wide change) {
-            if (!change)
-                return;
-            const auto &node = tree.nodes[i];
-            if (node.parent == limit) {
-                roots[i] += change;
-                return;
-            }
-            for (uint y : rows.neighbors(x, node.up))
-                increase(i, y, change);
-            for (uint p = head[x]; p != Delta::none; p = delta.links[p].next)
-                if (delta.links[p].edge == rows.runs->edge[node.up])
-                    increase(i, delta.links[p].to, change);
-        }
-        Wide total() const {
-            Wide result = 1;
-            for (uint m = tree.roots; m; m &= m - 1)
-                result *= roots[std::countr_zero(m)];
-            return result;
-        }
-        void initialize() {
-            // Each child pushes its base counts to its parent. No
-            // recursion is needed until all base products are complete.
-            for (uint j = 0; j < tree.size; ++j) {
-                uint i = tree.order[j];
-                const auto &node = tree.nodes[i];
-                const auto &vertices = plan.columns[node.column].vertices;
-                if (node.parent != limit) {
-                    links[node.up] |= 1u << j;
-                    sum[i].resize(plan.columns[tree.nodes[node.parent].column].vertices.size());
-                }
-                if (node.required) {
-                    missing[i].resize(vertices.size());
-                    for (uint m = node.required; m; m &= m - 1)
-                        gates[node.slot[std::countr_zero(m)]] |= 1u << j;
-                }
-                for (uint k = 0; k < vertices.size(); ++k) {
-                    uint x = vertices[k];
-                    if (!valid(i, x))
-                        continue;
-                    if (node.required) {
-                        uint mask = node.required;
-                        for (uint m = node.required; m; m &= m - 1) {
-                            uint r = std::countr_zero(m);
-                            auto list = rows.neighbors(x, node.slot[r]);
-                            if (std::binary_search(list.begin(), list.end(), fixedValues[r]))
-                                mask ^= 1u << r;
-                        }
-                        missing[i][k] = mask;
-                    }
-                    Wide value = product(i, k);
-                    if (!value)
-                        continue;
-                    if (node.parent == limit)
-                        roots[i] += value;
-                    else
-                        for (uint y : rows.neighbors(x, node.up))
-                            if (valid(node.parent, y))
-                                sum[i][key(node.parent, y)] += value;
-                }
-            }
-        }
-
-        bool advance(size_t j) {
-            auto *pair = delta.links.get() + 2 * j;
-            uint x = pair[1].to, y = pair[0].to;
-            uint slot = rows.runs->code(0, 0, pair[0].edge);
-            if ((rows.masks[x] | rows.masks[y]) & plan.fixed) {
-                if (rows.masks[x] & plan.fixed)
-                    std::swap(x, y);
-                bool touched = false;
-                for (uint m = gates[slot]; m; m &= m - 1) {
-                    uint i = tree.order[std::countr_zero(m)];
-                    if (!valid(i, x))
-                        continue;
-                    uint k = key(i, x);
-                    uint &mask = missing[i][k];
-                    for (uint a = mask & rows.masks[y]; a; a &= a - 1) {
-                        uint r = std::countr_zero(a);
-                        if (tree.nodes[i].slot[r] == slot && y == fixedValues[r]) {
-                            mask ^= 1u << r;
-                            if (!mask) {
-                                propagate(i, x, product(i, k));
-                                touched = true;
-                            }
-                        }
-                    }
-                }
-                return touched;
-            }
-            for (uint m = links[slot]; m; m &= m - 1) {
-                uint i = tree.order[std::countr_zero(m)];
-                if (valid(i, x))
-                    increase(i, y, product(i, key(i, x)));
-                if (valid(i, y))
-                    increase(i, x, product(i, key(i, y)));
-            }
-            head[x] = 2 * j;
-            head[y] = 2 * j + 1;
-            return links[slot];
-        }
-    };
+#include "quotient_state.inl"
 
     template<class Done>
-    size_t run(const Rows &rows, const Delta &delta, size_t n, size_t cap,
+    size_t run(const Rows &rows, const Delta &delta, size_t n, size_t band, size_t cap,
                std::atomic_bool &stop, size_t *counts, std::vector<size_t> &jobs, Done done) const {
+        if (terms.empty()) {
+            std::fill_n(counts, n, 0);
+            jobs[0] = n;
+            done(0);
+            return n;
+        }
         std::vector<std::vector<Wide>> partial(workers);
         size_t tasks = terms.size() * bindings.size();
+        const size_t bands = delta.seeds.size() + 1;
 #pragma omp parallel num_threads(workers)
         {
             size_t tid = omp_get_thread_num();
             auto &acc = partial[tid];
             acc.resize(n);
 #pragma omp for schedule(dynamic, 1) nowait
-            for (size_t task = 0; task < tasks; ++task) {
+            for (size_t work = 0; work < schedule.size(); ++work) {
+                const auto [task, slice, parts, cost] = schedule[work];
+                size_t part = slice * bands / parts;
+                size_t first = part * band;
+                size_t end = std::min(n, (slice + 1) * bands / parts * band);
                 if (stop)
                     continue;
                 const auto &tree = terms[task % terms.size()];
                 State state(*this, tree, rows, delta, bindings[task / terms.size()]);
-                state.initialize();
+                state.initialize(part);
                 Wide last = state.total();
-                for (size_t j = 0; j < n && !stop; ++j) {
+                for (size_t j = first; j < end && !stop; ++j) {
                     if (state.advance(j)) {
                         Wide next = state.total();
                         acc[j] += tree.sign * (next - last);
                         last = next;
                     }
                 }
-                jobs[tid] += n / tasks + (task < n % tasks);
+                // Apportion each stream position to exactly one task
+                // for telemetry even if slice boundaries differ.
+                auto share = [&](size_t n) { return n / tasks + (task < n % tasks); };
+                jobs[tid] += share(end) - share(first);
             }
             done(tid);
         }

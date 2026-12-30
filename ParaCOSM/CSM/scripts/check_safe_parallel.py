@@ -66,8 +66,9 @@ def case(root, exe, query, labels, qlabels, seed, cycle, duplicates=False,
              '--report-initial', '0', '--auto-tuning', '0', '--print-prep', '0'],
             text=True, timeout=30, env=dict(os.environ, PCSM_SAFE_TRACE=str(trace)))
         if algorithm != 'parallel_graphflow' and changes:
-            shape = 'tree' if algorithm == 'parallel_turboflux' else 'dag'
-            layout = os.environ.get('PCSM_SAFE_DCS', 'byte')
+            shape = {'parallel_turboflux': 'tree', 'parallel_symbi': 'dag',
+                     'parallel_newsp': 'cover', 'parallel_calig': 'local'}[algorithm]
+            layout = os.environ.get('PCSM_SAFE_DCS', 'cost' if shape in ('cover', 'local') else 'byte')
             assert f'Index shape={shape} columns={layout} ' in log, log
         assert trace.read_text().splitlines() == expected, (seed, threads, cap, log)
         assert f'{count} positive matches.' in log.splitlines()

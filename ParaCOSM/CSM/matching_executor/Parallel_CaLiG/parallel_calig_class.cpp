@@ -21,7 +21,7 @@ Parallel_CaLiG::Parallel_CaLiG(
     Graph& query_graph, Graph& data_graph, uint max_num_results,
     bool print_prep, bool print_enum, bool homo,
     size_t num_threads, size_t auto_tuning)
-: matching(query_graph, data_graph, max_num_results, print_prep, print_enum, homo)
+: IndexedMatching(Shape::Local, query_graph, data_graph, max_num_results, print_prep, print_enum, homo)
 , NUMTHREAD_(num_threads)
 , auto_tuning_(auto_tuning)
 {

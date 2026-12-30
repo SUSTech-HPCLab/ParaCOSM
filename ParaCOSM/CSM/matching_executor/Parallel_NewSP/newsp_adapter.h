@@ -1,23 +1,18 @@
 #ifndef NEWSP_ADAPTER_H
 #define NEWSP_ADAPTER_H
 
-// Adapter: wraps NewSP's CSMPP (which uses its own Graph/matching base classes)
-// into the main framework's matching interface.
-//
-// NewSP is compiled as a separate translation unit with its own namespace-isolated
-// types. This adapter bridges the two type systems by:
-//   1. Holding a newsp::CSMPP instance internally
-//   2. Forwarding calls from framework's matching interface to newsp::CSMPP
-//   3. Converting between framework's Graph and newsp's Graph data
+// The standalone NewSP uses different graph types. The framework
+// adapter shares the immutable Safe Update executor for insertions.
+// Its legacy GPU and versioned entry points keep separate orders.
 
 #include "graph_storage/graph.h"
-#include "matching_executor/matching.h"
+#include "matching_executor/indexed_matching.h"
 
 #include <tbb/concurrent_queue.h>
 #include <atomic>
 #include <vector>
 
-class Parallel_NewSP_Adapter : public matching
+class Parallel_NewSP_Adapter : public IndexedMatching
 {
 public:
     Parallel_NewSP_Adapter(Graph& query_graph, Graph& data_graph, uint max_num_results,

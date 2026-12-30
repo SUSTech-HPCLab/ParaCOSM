@@ -2,6 +2,7 @@
 #include "matching_executor/Parallel_GraphFlow/parallel_graphflow.h"
 #include "safe_update/initialize.hpp"
 #include "safe_update/candidates.hpp"
+#include "safe_update/neighborhood.hpp"
 #include "safe_update/ordered.hpp"
 #include "safe_update/pipeline.hpp"
 #include "safe_update/policy.hpp"
@@ -59,7 +60,7 @@ void InterExecutor::SafeUpdates(size_t& edges, size_t& changed, size_t& positive
                   types.maxWidth ? &types : nullptr);
         PreparedQuery plan(query, indexed ? indexed->SafeOrders() : gf->order_vs_, rows, types);
         const char* setting = std::getenv("PCSM_SAFE_DCS");
-        const std::string_view columns = setting ? setting : "byte";
+        const std::string_view columns = setting ? setting : (indexed && indexed->neighborhood() ? "cost" : "byte");
         const bool modeled = columns == "cost";
         const bool adaptive = modeled || columns == "auto";
         auto selected = selectUpdates(data_graph_, data_graph_.neighbors_, engine, rows, types,
@@ -125,12 +126,16 @@ void InterExecutor::SafeUpdates(size_t& edges, size_t& changed, size_t& positive
                 throw std::invalid_argument("PCSM_SAFE_DCS expects byte, bits, auto or cost");
             const bool build = modeled ? plan.cost.columns && plan.routes.empty() : policy.columns;
             const auto strategy = adaptive ? (build ? "bits" : "skip") : columns;
-            if (strategy != "skip") {
+            if (strategy != "skip" && indexed->neighborhood()) {
+                Neighborhood filter(query, rows);
+                support.roles = filter.build(rows, delta, threads,
+                                             indexed->shape == IndexedMatching::Shape::Local, strategy == "bits");
+            } else if (strategy != "skip") {
                 CandidateDAG dag(query, rows, indexed->shape);
                 support.roles = strategy == "bits" ? dag.buildPacked(rows, delta, query, threads)
                                                     : dag.build(rows, delta, query, threads);
             }
-            std::cout << "Index shape=" << (indexed->shape == IndexedMatching::Shape::Tree ? "tree" : "dag")
+            std::cout << "Index shape=" << indexed->shapeName()
                       << " columns=" << columns << " strategy=" << strategy << " dcs_ms=" << elapsedMs(start) << '\n';
         }
         if (delta.runs) {
@@ -150,6 +155,14 @@ void InterExecutor::SafeUpdates(size_t& edges, size_t& changed, size_t& positive
                       << (plan.separator ? plan.separator->bindings.size() :
                           plan.quotient ? plan.quotient->bindings.size() : 0)
                       << " terms=" << (plan.quotient ? plan.quotient->terms.size() : 0)
+                      << " cycles=" << (plan.quotient ? plan.quotient->cycles : 0)
+                      << " folded=" << (plan.quotient ? plan.quotient->folded : 0)
+                      << " open_paths=" << (plan.quotient ? plan.quotient->open : 0)
+                      << " sparse_cores=" << (plan.quotient ? plan.quotient->sparse : 0)
+                      << " reused_cores=" << (plan.quotient ? plan.quotient->shared : 0)
+                      << " cached_endpoints=" << (plan.quotient ? plan.quotient->cached : 0)
+                      << " slices=" << (plan.quotient ? plan.quotient->partitions :
+                                        plan.separator ? plan.separator->parts : 0)
                       << " handoff=" << plan.cost.handoff << '\n';
         auto trace = openTrace();
         Pipeline pipeline(threads, selected.size());

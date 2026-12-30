@@ -71,7 +71,7 @@ def verify(exe, root, seed, layout="auto"):
             last = now
 
     t = (16, 32)[seed % 2]
-    algo = ("parallel_symbi", "parallel_turboflux")[seed // 2 % 2]
+    algo = ("parallel_symbi", "parallel_turboflux", "parallel_newsp", "parallel_calig")[seed // 2 % 4]
     trace = root / "trace"
     trace.unlink(missing_ok=True)
     env = dict(os.environ, PCSM_SAFE_TRACE=str(trace), PCSM_SAFE_DCS=layout, PCSM_SAFE_VERIFY="1")
@@ -112,5 +112,6 @@ if __name__ == "__main__":
     with TemporaryDirectory() as tmp:
         for s in range(int(sys.argv[2]) if len(sys.argv) > 2 else 48):
             seen.update(verify(sys.argv[1], Path(tmp), s, sys.argv[3] if len(sys.argv) > 3 else "auto"))
-    assert seen == {"factored", "hot_keys", "tiny_roles"}, seen
+    if len(sys.argv) <= 3 or sys.argv[3] in ("auto", "cost"):
+        assert seen == {"factored", "hot_keys", "tiny_roles"}, seen
     print(f"PASS {s + 1} adaptive prefix checks")

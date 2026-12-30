@@ -154,10 +154,10 @@ struct Pipeline {
         };
         auto done = [&](int tid) { timing[tid].search = elapsedMs(t0); };
         if (plan.quotient) {
-            applied = plan.quotient->run(rows, delta, selected.size(), cap, stop, counts.get(), jobs, done);
+            applied = plan.quotient->run(rows, delta, selected.size(), layout.band, cap, stop, counts.get(), jobs, done);
             search_ms = elapsedMs(t0);
         } else if (plan.separator) {
-            applied = plan.separator->run(rows, delta, selected.size(), layout.band, cap, stop,
+            applied = plan.separator->run(rows, delta, selected.size(), cap, stop,
                                           threads, counts.get(), jobs, done);
             search_ms = elapsedMs(t0);
         } else {

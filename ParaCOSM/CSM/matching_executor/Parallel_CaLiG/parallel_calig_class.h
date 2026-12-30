@@ -8,10 +8,10 @@
 #include <atomic>
 
 #include "graph_storage/graph.h"
-#include "matching_executor/matching.h"
+#include "matching_executor/indexed_matching.h"
 #include <tbb/concurrent_queue.h>
 
-class Parallel_CaLiG : public matching
+class Parallel_CaLiG : public IndexedMatching
 {
 public:
     // CaLiG-specific types

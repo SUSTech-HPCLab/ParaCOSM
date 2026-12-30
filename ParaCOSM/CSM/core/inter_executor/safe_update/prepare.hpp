@@ -2,7 +2,7 @@
 
 #include "probe.hpp"
 #include "quotient.hpp"
-#include "matching_executor/matching.h"
+#include "matching_executor/indexed_matching.h"
 
 namespace paracosm::safe_update {
 
@@ -89,7 +89,7 @@ struct PreparedQuery {
 
     const char *kernel() const {
         if (quotient)
-            return "quotient";
+            return quotient->cycles ? "cyclic_quotient" : "quotient";
         if (separator)
             return "separator";
         return routes.empty() ? "dfs" : "cycle";
@@ -99,7 +99,9 @@ struct PreparedQuery {
                       bool modeled) {
         intersections = std::make_unique<Intersections>();
         intersections->collect(rows, *rows.runs, threads);
-        if (modeled && intersections->small) {
+        // An empty separator is one binding. A costly typed forest
+        // or cyclic join can still benefit without a rare role.
+        if (modeled && (intersections->small || cost.visits >= 2 * (rows.vertices + n))) {
             cost.refine(rows, delta, *intersections, n, threads);
             if (cost.visits) {
                 separator = std::make_unique<Separator>();
@@ -200,6 +202,10 @@ inline std::vector<uint> selectUpdates(const Graph &data, const std::vector<std:
                                        bool projected, size_t threads) {
     const auto &stream = data.updates_vec_;
     const auto &vertex_labels = data.vlabels_;
+    const auto* indexed = dynamic_cast<const IndexedMatching*>(&engine);
+    auto safeEdge = [&](uint u, uint v, uint e) {
+        return indexed ? indexed->SafeClassify(u, v, e) : engine.Classify(u, v, e);
+    };
     // All single-edge-label classifications depend only on the two
     // vertex labels. Use Classify itself to fill this small truth table.
     std::array<uint, 16> representative{};
@@ -218,7 +224,7 @@ inline std::vector<uint> selectUpdates(const Graph &data, const std::vector<std:
         for (size_t a = 0; a + 1 < rows.stride; ++a)
             for (size_t b = 0; b + 1 < rows.stride; ++b)
                 if (representative[a] != NOT_EXIST && representative[b] != NOT_EXIST)
-                    safe_pair[a][b] = engine.Classify(representative[a], representative[b], 0);
+                    safe_pair[a][b] = safeEdge(representative[a], representative[b], 0);
     }
     std::vector<uint> selected;
     selected.reserve(stream.size());
@@ -240,7 +246,7 @@ inline std::vector<uint> selectUpdates(const Graph &data, const std::vector<std:
             const bool safe =
                 memoize ? safe_pair[rows.labels[e.id1]][rows.labels[e.id2]]
                         : rows.runs ? !types.code(vertex_labels[e.id1], vertex_labels[e.id2], e.label)
-                                    : engine.Classify(e.id1, e.id2, e.label);
+                                    : safeEdge(e.id1, e.id2, e.label);
             if (!safe) {
                 const auto &ns = adj[e.id1];
                 if (!std::binary_search(ns.begin(), ns.end(), e.id2))

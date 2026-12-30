@@ -9,7 +9,7 @@
 // directed query anchors. Reverse and same-label orientations are distinct.
 class IndexedMatching : public matching {
 public:
-    enum class Shape { Tree, Dag };
+    enum class Shape { Tree, Dag, Cover, Local };
     using Anchor = std::pair<uint, uint>;
     using Orders = std::vector<std::vector<uint>>;
     const Shape shape;
@@ -27,7 +27,22 @@ public:
         }
     }
 
-    bool Classify(uint x, uint y, uint label) final {
+    bool Classify(uint x, uint y, uint label) override { return SafeClassify(x, y, label); }
+
+    bool neighborhood() const { return shape == Shape::Cover || shape == Shape::Local; }
+
+    const char* shapeName() const {
+        switch (shape) {
+        case Shape::Tree: return "tree";
+        case Shape::Dag: return "dag";
+        case Shape::Cover: return "cover";
+        case Shape::Local: return "local";
+        }
+        throw std::logic_error("invalid index shape");
+    }
+
+    // Native mutable indexes are not initialized by PrepareSafeQuery.
+    bool SafeClassify(uint x, uint y, uint label) const {
         return anchors(x, y, label).empty();
     }
 
@@ -42,6 +57,8 @@ public:
                 if (u == v) throw std::invalid_argument("query has a self-loop");
                 if (u > v) continue;
                 auto& order = orders_.emplace_back(std::initializer_list<uint>{u, v});
+                if (shape == Shape::Cover && query_.GetDegree(u) > query_.GetDegree(v))
+                    std::swap(order[0], order[1]);
                 uint bound = (1u << u) | (1u << v);
                 while (order.size() < query_.NumVertices()) {
                     std::pair<uint, uint> best{};
@@ -51,6 +68,11 @@ public:
                         uint links = 0;
                         for (uint n : query_.GetNeighbors(w)) links += (bound >> n) & 1u;
                         std::pair<uint, uint> score{links, query_.GetDegree(w)};
+                        // Finish the CaLiG core before independent leaves.
+                        // Close multi-parent intersections immediately: a
+                        // delayed shell constraint can open a large product.
+                        if (shape == Shape::Local && links >= 2 && links == query_.GetDegree(w))
+                            score.second += 32;
                         if (links && score > best) {
                             best = score;
                             next = w;
