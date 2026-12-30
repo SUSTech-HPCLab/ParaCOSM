@@ -1,0 +1,75 @@
+      Start  1: safe_update.invariants
+ 1/33 Test  #1: safe_update.invariants ................   Passed    0.01 sec
+      Start  2: safe_update.batch_labels
+ 2/33 Test  #2: safe_update.batch_labels ..............   Passed    2.70 sec
+      Start  3: safe_update.safe_parallel
+ 3/33 Test  #3: safe_update.safe_parallel .............   Passed   14.07 sec
+      Start  4: safe_update.safe_updates
+ 4/33 Test  #4: safe_update.safe_updates ..............   Passed   24.58 sec
+      Start  5: safe_update.safe_init
+ 5/33 Test  #5: safe_update.safe_init .................   Passed    9.62 sec
+      Start  6: safe_update.partitions
+ 6/33 Test  #6: safe_update.partitions ................   Passed    7.49 sec
+      Start  7: safe_update.parallel_write
+ 7/33 Test  #7: safe_update.parallel_write ............   Passed   10.26 sec
+      Start  8: safe_update.replay
+ 8/33 Test  #8: safe_update.replay ....................   Passed   11.00 sec
+      Start  9: safe_update.adaptive
+ 9/33 Test  #9: safe_update.adaptive ..................   Passed   23.78 sec
+      Start 10: safe_update.projection
+10/33 Test #10: safe_update.projection ................   Passed   49.50 sec
+      Start 11: safe_update.factors
+11/33 Test #11: safe_update.factors ...................   Passed    9.89 sec
+      Start 12: safe_update.leaf_runs
+12/33 Test #12: safe_update.leaf_runs .................   Passed   34.54 sec
+      Start 13: safe_update.locality
+13/33 Test #13: safe_update.locality ..................   Passed    2.91 sec
+      Start 14: safe_update.multicycle
+14/33 Test #14: safe_update.multicycle ................   Passed   11.02 sec
+      Start 15: safe_update.suffix
+15/33 Test #15: safe_update.suffix ....................   Passed    4.08 sec
+      Start 16: safe_update.split
+16/33 Test #16: safe_update.split .....................   Passed    5.35 sec
+      Start 17: safe_update.recursive
+17/33 Test #17: safe_update.recursive .................   Passed    2.65 sec
+      Start 18: safe_update.auto_dcs
+18/33 Test #18: safe_update.auto_dcs ..................   Passed    8.04 sec
+      Start 19: safe_update.cost
+19/33 Test #19: safe_update.cost ......................   Passed    8.85 sec
+      Start 20: safe_update.replay_indexes
+20/33 Test #20: safe_update.replay_indexes ............   Passed   25.61 sec
+      Start 21: safe_update.leaf_index
+21/33 Test #21: safe_update.leaf_index ................   Passed    5.64 sec
+      Start 22: safe_update.recursive_numa
+22/33 Test #22: safe_update.recursive_numa ............   Passed    2.04 sec
+      Start 23: safe_update.taskflow_insertions
+23/33 Test #23: safe_update.taskflow_insertions .......   Passed   27.10 sec
+      Start 24: safe_update.batch_modes
+24/33 Test #24: safe_update.batch_modes ...............   Passed    4.76 sec
+      Start 25: safe_update.incremental_counts
+25/33 Test #25: safe_update.incremental_counts ........   Passed   60.47 sec
+      Start 26: safe_update.parallel_turboflux
+26/33 Test #26: safe_update.parallel_turboflux ........   Passed   11.32 sec
+      Start 27: safe_update.parallel_turboflux_bits
+27/33 Test #27: safe_update.parallel_turboflux_bits ...   Passed   11.36 sec
+      Start 28: safe_update.parallel_turboflux_auto
+28/33 Test #28: safe_update.parallel_turboflux_auto ...   Passed   11.46 sec
+      Start 29: safe_update.parallel_turboflux_cost
+29/33 Test #29: safe_update.parallel_turboflux_cost ...   Passed   11.11 sec
+      Start 30: safe_update.parallel_symbi
+30/33 Test #30: safe_update.parallel_symbi ............   Passed   11.29 sec
+      Start 31: safe_update.parallel_symbi_bits
+31/33 Test #31: safe_update.parallel_symbi_bits .......   Passed   11.43 sec
+      Start 32: safe_update.parallel_symbi_auto
+32/33 Test #32: safe_update.parallel_symbi_auto .......   Passed   11.40 sec
+      Start 33: safe_update.parallel_symbi_cost
+33/33 Test #33: safe_update.parallel_symbi_cost .......   Passed   11.18 sec
+
+100% tests passed, 0 tests failed out of 33
+
+Label Time Summary:
+safe_update    = 456.49 sec*proc (33 tests)
+
+Total Test time (real) = 456.53 sec
+
+PASS 1000 adaptive prefix checks

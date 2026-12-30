@@ -54,11 +54,11 @@ def answer(r):
     return tuple(int(r[k]) for k in ("changed", "pos", "neg"))
 
 
-def validate(r, native=False):
+def validate(r, native=False, seconds=6):
     k = key(r)
     info = catalog[k]
     assert r["q"] == info["q"] and r["valid"] == info["valid"]
-    assert r["resident"] == "False" and r["limit"] == "0" and r["cap"] == "6"
+    assert r["resident"] == "False" and r["limit"] == "0" and r["cap"] == str(seconds)
     assert r["mode"] == ("batch3" if native else "safe_parallel")
     if r["status"] != "OK":
         return r["status"]

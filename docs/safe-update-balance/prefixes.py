@@ -17,6 +17,7 @@ def main():
     parser.add_argument("--before", type=Path)
     parser.add_argument("--limits", nargs="+", type=int, default=(4096, 65536, 262144, 1048576))
     parser.add_argument("--seconds", type=int, default=90)
+    parser.add_argument("--layout", choices=("auto", "cost"), default="auto")
     args = parser.parse_args()
     if args.unresolved:
         records = []
@@ -66,7 +67,7 @@ def main():
                 row["algorithm"],
                 Path(folder) / "trace",
                 node=4,
-                layout="auto",
+                layout=args.layout,
                 verify=True,
             )
             assert {k: str(v) for k, v in r.items()} == row, (r, row)

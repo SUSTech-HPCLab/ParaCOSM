@@ -13,12 +13,13 @@ import matrix  # noqa: E402
 from report import key, read  # noqa: E402
 
 
-def distribute(data):
+def distribute(data, cost_model=False):
     # Static assignment makes restart deterministic. Historical process
     # wall time only balances the four lanes. It never reaches the binary.
     costs = defaultdict(float)
-    for r in read(STUDY / "main.csv"):
-        if r["algorithm"] in ("tf", "sb"):
+    previous = Path(__file__).with_name("trials.csv") if cost_model else STUDY / "main.csv"
+    for r in read(previous):
+        if r["algorithm"] in ("tf", "sb") and (not cost_model or r["layout"] == "auto"):
             costs[key(r)] += float(r["wall"])
     rows = [r for r in read(data / "catalog.csv") if r["valid"] in ("ok", "non_simple")]
     assert len(rows) == len(costs) == 1951
@@ -36,9 +37,11 @@ def main():
     for arg in ("data", "before", "after", "out"):
         parser.add_argument(arg, type=Path)
     parser.add_argument("--pilot", action="store_true", help="run one case per lane")
+    parser.add_argument("--cost", action="store_true", help="compare auto against cost")
     args = parser.parse_args()
-    queues = distribute(args.data)
-    layouts = {args.out / name: name for name in ("byte", "auto")}
+    queues = distribute(args.data, args.cost)
+    pair = ("auto", "cost") if args.cost else ("byte", "auto")
+    layouts = {args.out / name: name for name in pair}
     versions = []
     for folder, exe in zip(layouts, (args.before, args.after)):
         folder.mkdir(parents=True, exist_ok=True)
