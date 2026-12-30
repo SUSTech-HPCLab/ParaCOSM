@@ -100,10 +100,13 @@ python3 "$study/boundary.py" "$out" --data "$WORK" --runs "$scratch/boundary" --
 
 ## 仅复算已发布表格
 
+[verify.py](verify.py) 针对仓库中归档的这次测量，核对构建摘要、所有测量组的计数、独立静态计数、完整轨迹以及仅有前缀结果的记录。需要保留仓库中的原始 CSV 和已有研究目录。以下命令不执行匹配器。
+
 ```bash
 scratch=$(mktemp -d)
 study=docs/safe-update-balance
 cp "$study"/{trials,repeats,rings,ablation,boundary}.csv "$scratch/"
+python3 -B "$study/verify.py"
 python3 -B "$study/results.py" "$scratch"
 python3 -B "$study/repeats.py" "$scratch"
 python3 -B "$study/chart.py" "$scratch"
