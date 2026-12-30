@@ -24,7 +24,7 @@ endfunction()
 
 foreach(test IN ITEMS batch_labels safe_parallel safe_updates safe_init partitions
         parallel_write replay adaptive projection factors leaf_runs locality
-        multicycle suffix split recursive)
+        multicycle suffix split recursive auto_dcs replay_indexes)
     add_safe_update_test(${test} ${test})
 endforeach()
 
@@ -59,5 +59,7 @@ set_tests_properties(safe_update.incremental_counts PROPERTIES LABELS safe_updat
 foreach(algorithm IN ITEMS parallel_turboflux parallel_symbi)
     add_safe_update_test(${algorithm} safe_parallel ${algorithm})
     add_safe_update_test(${algorithm}_bits safe_parallel ${algorithm})
+    add_safe_update_test(${algorithm}_auto safe_parallel ${algorithm})
+    set_property(TEST safe_update.${algorithm}_auto APPEND PROPERTY ENVIRONMENT PCSM_SAFE_DCS=auto)
     set_property(TEST safe_update.${algorithm}_bits APPEND PROPERTY ENVIRONMENT PCSM_SAFE_DCS=bits)
 endforeach()

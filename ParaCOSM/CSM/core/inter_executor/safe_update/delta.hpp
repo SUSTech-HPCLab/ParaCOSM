@@ -90,10 +90,16 @@ struct Delta {
                 // For long rows, defer the exact check until the owner's
                 // list is complete. Check each unordered pair at min(x,y).
                 std::vector<uint> hubs;
+                // A high-fanout row already scheduled for the exact
+                // check need not walk the same 128 predecessors on
+                // every insertion. A collision only causes a recheck.
+                std::array<uint, 128> deferred;
+                deferred.fill(none);
                 auto append = [&](uint j, uint x, uint y, uint label) {
                     if (((x / Rows::span) & (owners - 1)) != tid)
                         return;
-                    if (x < y && !compact) {
+                    auto &cached = deferred[x % deferred.size()];
+                    if (x < y && !compact && cached != x) {
                         uint examined = 0;
                         for (uint p = scratch[x]; p != none; p = links[p].next) {
                             if (links[p].to == y) {
@@ -102,6 +108,7 @@ struct Delta {
                             }
                             if (++examined == 128) {
                                 hubs.push_back(x);
+                                cached = x;
                                 break;
                             }
                         }
@@ -123,7 +130,8 @@ struct Delta {
                         for (auto p = scratch[x]; p != none; p = links[p].next)
                             if (x < links[p].to)
                                 neighbors.push_back(links[p].to);
-                        std::sort(neighbors.begin(), neighbors.end());
+                        if (!std::is_sorted(neighbors.rbegin(), neighbors.rend()))
+                            std::sort(neighbors.begin(), neighbors.end());
                         if (std::adjacent_find(neighbors.begin(), neighbors.end()) != neighbors.end()) {
                             compact = true;
                             break;

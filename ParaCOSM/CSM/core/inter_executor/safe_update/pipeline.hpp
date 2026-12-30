@@ -53,6 +53,11 @@ struct Pipeline {
             const size_t home = domains.index(currentNode());
             Probe worker{rows, plan.plans, cap, plan.routes, delta, layout.heads + tid * layout.pitch};
             worker.home = home;
+            if (plan.intersections && plan.intersections->small)
+                worker.index = plan.intersections.get();
+            worker.arms = plan.arms.get();
+            worker.coarse = !plan.priority.empty();
+            worker.forest = plan.forest.empty() ? nullptr : plan.forest.data();
             if (!index.copies.empty())
                 worker.projected = index.copies[home].get();
             worker.pool = &domains.pools[localStealing ? home : 0];
@@ -72,7 +77,7 @@ struct Pipeline {
             // Both directions share one ticket and stay monotone per lane.
             bool reverse = layout.bidirectional && (tid & 1);
             while (!stop) {
-                const size_t chunk = queues.claim(lane, reverse);
+                size_t chunk = queues.claim(lane, reverse);
                 if (chunk == chunks) {
                     const size_t r = queues.chooseVictim(home, lane);
                     if (!r)
@@ -84,6 +89,8 @@ struct Pipeline {
                     reverse = r <= band / grain / 2 && elapsedMs(t0) <= 0.05 * done;
                     continue;
                 }
+                if (!plan.priority.empty())
+                    chunk = plan.priority[chunk];
                 // Irrevocable claim: cancellation is checked only between
                 // chunks. Every j below must be processed, even after stop.
                 // The flag conveys no counts or graph data.
@@ -178,13 +185,29 @@ struct Pipeline {
                 pairedSamples += trials[i].done.load();
             fallbacks += trials[i].fallback.load();
         }
+        double lag = 0, sumLag = 0;
+        size_t active = 0;
+        for (size_t i = 0; i < timing.size(); ++i) {
+            if (!jobs[i])
+                continue;
+            ++active;
+            lag = std::max(lag, search_ms - timing[i].search);
+            sumLag += search_ms - timing[i].search;
+        }
         const auto precision = std::cout.precision();
         std::cout << "Parallel applied=" << applied << " active="
-                  << std::count_if(jobs.begin(), jobs.end(), [](auto x) { return x != 0; })
+                  << active << " mean_lag_ms=" << (active ? sumLag / active : 0)
                   << " min_jobs=" << *std::min_element(jobs.begin(), jobs.end())
                   << " max_jobs=" << *std::max_element(jobs.begin(), jobs.end())
                   << " jobs=" << std::accumulate(jobs.begin(), jobs.end(), size_t{0})
                   << " head_loads=" << std::accumulate(loads.begin(), loads.end(), size_t{0})
+                  << " priority=" << !plan.priority.empty()
+                  << " lag_ms=" << lag << " grain=" << layout.grain
+                  << " arms=" << (plan.arms ? plan.arms->seeds.front().size() : 0)
+                  << " hot_keys=" << (plan.intersections ? plan.intersections->keys.size() : 0)
+                  << " weighted=" << (plan.intersections && plan.intersections->weight)
+                  << " tiny_roles=" << (plan.intersections ? std::popcount(plan.intersections->small) : 0)
+                  << " factored=" << !plan.forest.empty()
                   << " trained=" << trained << " paired_samples=" << pairedSamples << " fallbacks=" << fallbacks
                   << " alternate=" << alternate << " head_slots=" << headCount << " partitions=" << bands
                   << " advances=" << std::accumulate(advances.begin(), advances.end(), size_t{0})

@@ -117,6 +117,8 @@ inline bool Probe::ordered(const EdgeRuns::BoundStep *step, uint &budget) {
 
 inline void Probe::typedDfs(uint32_t bound, uint32_t pending) {
     const auto &types = *rows.runs;
+    if (!weighted.empty() && finishWeighted(bound, pending))
+        return;
     // Residual components can multiply when neither an edge nor
     // a possible injectivity conflict connects their domains.
     if (std::popcount(pending) > 2) {
@@ -140,6 +142,8 @@ inline void Probe::typedDfs(uint32_t bound, uint32_t pending) {
             return;
         }
     }
+    if (index && foldTerminal(bound, pending))
+        return;
     uint best = none, pivot = 0, role = 0, slot = 0;
     for (uint mask = bound; mask; mask &= mask - 1) {
         uint i = std::countr_zero(mask);
@@ -186,11 +190,24 @@ inline void Probe::typedDfs(uint32_t bound, uint32_t pending) {
             }
         }
     }
+    // A tiny role need not touch the bound prefix yet. Its incident
+    // edges are checked here or when the other endpoint is bound.
+    bool direct = false;
+    if (index && best > 16) {
+        for (uint m = pending & index->small & types.internal; m; m &= m - 1) {
+            const uint i = std::countr_zero(m);
+            if (index->domains[i].size() < best) {
+                best = index->domains[i].size();
+                role = i;
+                direct = true;
+            }
+        }
+    }
     const uint u = path[pivot];
     const auto &r = types.roles[role];
-    const auto other = r.adjacent & bound & ~(1u << pivot);
+    const auto other = r.adjacent & bound & (direct ? ~0u : ~(1u << pivot));
     const auto remaining = pending ^ (1u << role);
-    if (!remaining && !other) {
+    if (!direct && !remaining && !other) {
         for (uint mask = bound & types.conflict[role] & ~(1u << pivot); mask; mask &= mask - 1)
             best -= adjacent(u, path[std::countr_zero(mask)], slot);
         total += std::min<size_t>(cap - total, best);
@@ -214,6 +231,14 @@ inline void Probe::typedDfs(uint32_t bound, uint32_t pending) {
             typedDfs(bound | (1u << role), remaining);
         }
     };
+    if (direct) {
+        for (uint v : index->domains[role]) {
+            visit(v);
+            if (total >= cap)
+                return;
+        }
+        return;
+    }
     for (uint v : rows.neighbors(u, slot)) {
         visit(v);
         if (total >= cap)

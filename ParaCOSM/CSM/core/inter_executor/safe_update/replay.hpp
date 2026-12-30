@@ -14,9 +14,9 @@ struct ReplayLayout {
     std::unique_ptr<uint[]> arena;
     uint *heads;
 
-    ReplayLayout(Delta &delta, size_t vertices, size_t updates, size_t threads, bool compact)
+    ReplayLayout(Delta &delta, size_t vertices, size_t updates, size_t threads, bool compact, bool fine = false)
         : bidirectional(threads >= 24 && compact), sparse(updates < vertices / 16),
-          grain(threads >= 24 ? 8 : 16),
+          grain(fine ? 2 : threads >= 24 ? 8 : 16),
           band(bandSize(updates, threads, bidirectional, grain)),
           headCount(sparse ? 2 * updates + 1 : vertices),
           preTouch(!sparse && updates > 4 * band && headCount >= (1u << 20) / 4) {
@@ -60,6 +60,43 @@ private:
     }
 };
 
+// Give the first few claims of each partition to high-degree pairs.
+// Most claims retain stream order, bounding extra replay. Permute only
+// within a partition: restoreBoundary, cancellation and physical writes
+// still refer to the original insertion positions.
+inline std::vector<uint> prioritize(const Rows &rows, const Delta &delta, const ReplayLayout &layout,
+                                    size_t n, size_t threads) {
+    const size_t chunks = (n + layout.grain - 1) / layout.grain;
+    const size_t width = layout.band / layout.grain;
+    const size_t lanes = delta.seeds.size() + 1;
+    std::vector<uint> order(chunks);
+#pragma omp parallel for num_threads(threads) schedule(static)
+    for (size_t lane = 0; lane < lanes; ++lane) {
+        const size_t first = lane * width, past = std::min(first + width, chunks);
+        std::vector<std::pair<uint64_t, uint>> weights;
+        weights.reserve(past - first);
+        for (size_t k = first; k < past; ++k) {
+            uint64_t peak = 0;
+            for (size_t i = k * layout.grain; i < std::min(n, (k + 1) * layout.grain); ++i) {
+                const auto *edge = delta.links.get() + 2 * i;
+                uint64_t a = rows.data.GetDegree(edge[0].to), b = rows.data.GetDegree(edge[1].to);
+                peak = std::max(peak, (a + 1) * (b + 1));
+            }
+            weights.emplace_back(peak, k);
+            order[k] = k;
+        }
+        const size_t count = std::min(past - first, 4 * threads / lanes);
+        std::partial_sort(weights.begin(), weights.begin() + count, weights.end(), std::greater<>());
+        // Sorted source indices are >= their respective destination,
+        // so a previous swap cannot overwrite the next chosen source.
+        std::sort(weights.begin(), weights.begin() + count,
+                  [](auto a, auto b) { return a.second < b.second; });
+        for (size_t k = 0; k < count; ++k)
+            std::swap(order[first + k], order[weights[k].second]);
+    }
+    return order;
+}
+
 // Reset to the closest boundary after a steal. A sparse terminal snapshot
 // maps a slot to its predecessor index, with slot zero reserved for none.
 inline size_t restoreBoundary(Probe &worker, const Delta &delta, const ReplayLayout &layout,
@@ -68,7 +105,15 @@ inline size_t restoreBoundary(Probe &worker, const Delta &delta, const ReplayLay
     const size_t bands = delta.seeds.size() + 1;
     const size_t start = lane * layout.band;
     const size_t past = std::min(updates, start + layout.band);
-    if (target - start <= past - target) {
+    const bool left = target - start <= past - target;
+    if (worker.arms)
+        worker.sums = worker.arms->seeds[lane + !left];
+    if (worker.index && !worker.index->seeds.empty()) {
+        worker.counts = worker.index->seeds[lane + !left];
+        if (worker.index->weight)
+            worker.weighted = worker.index->weightedSeeds[lane + !left];
+    }
+    if (left) {
         if (!lane)
             std::fill_n(worker.head.data, headCount, Delta::none);
         else
@@ -88,6 +133,7 @@ inline size_t restoreBoundary(Probe &worker, const Delta &delta, const ReplayLay
 inline void seekPrefix(Probe &worker, const Delta &delta, size_t &cursor, size_t j) {
     while (cursor > j) {
         const auto *pair = delta.links.get() + 2 * --cursor;
+        worker.moveCounts(cursor, -1);
         worker.head[pair[1].to] = pair[0].next;
         worker.head[pair[0].to] = pair[1].next;
     }

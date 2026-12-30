@@ -4,6 +4,7 @@
 #include "safe_update/candidates.hpp"
 #include "safe_update/ordered.hpp"
 #include "safe_update/pipeline.hpp"
+#include "safe_update/policy.hpp"
 #include <fstream>
 #include <cstdlib>
 #include <string_view>
@@ -57,6 +58,9 @@ void InterExecutor::SafeUpdates(size_t& edges, size_t& changed, size_t& positive
         Rows rows(data_graph_, query, false, threads, labelled, projection.width ? &projection : nullptr,
                   types.maxWidth ? &types : nullptr);
         PreparedQuery plan(query, indexed ? indexed->SafeOrders() : gf->order_vs_, rows, types);
+        const char* setting = std::getenv("PCSM_SAFE_DCS");
+        const std::string_view columns = setting ? setting : "byte";
+        const bool adaptive = columns == "auto";
         auto selected = selectUpdates(data_graph_, data_graph_.neighbors_, engine, rows, types,
                                       projection.width != 0, threads);
         const bool compact = plan.indexed && !projection.width && rows.vertices <= (1u << 21);
@@ -77,8 +81,13 @@ void InterExecutor::SafeUpdates(size_t& edges, size_t& changed, size_t& positive
         }
         delta.build(stream, rows.labels, threads, selected, rows, data_graph_.neighbors_, index);
 
+        const Policy policy = adaptive ? Policy(query, rows, plan, projection.width, delta, selected.size())
+                                       : Policy{};
+        if (policy.factored)
+            for (const auto &order : plan.orders)
+                plan.forest.emplace_back(query, rows, order);
         // Allocate heads after Delta::build has removed duplicate insertions.
-        ReplayLayout layout(delta, rows.vertices, selected.size(), threads, compact);
+        ReplayLayout layout(delta, rows.vertices, selected.size(), threads, compact, policy.skew);
         Domains domains(delta.nodes);
         initializeRows(rows, delta, types, support, index, domains, layout, threads,
                        [&](uint v, size_t n) { data_graph_.ReserveNeighbors(v, n); },
@@ -88,21 +97,41 @@ void InterExecutor::SafeUpdates(size_t& edges, size_t& changed, size_t& positive
                            __builtin_prefetch(data_graph_.elabels_[v].data());
 #endif
                        });
+        const auto auxiliary = Clock::now();
+        if (policy.skew && !policy.factored)
+            plan.priority = prioritize(rows, delta, layout, selected.size(), threads);
+        // Short trees seldom amortize the extra two-hop row pass.
+        if (projection.width && !plan.forest.empty() && query.NumVertices() >= 8 &&
+            selected.size() >= 8192 && selected.size() <= 262144) {
+            plan.arms = std::make_unique<Arms>();
+            plan.arms->compile(plan.forest);
+            plan.arms->build(rows, delta, selected.size(), layout.band, threads);
+            if (plan.arms->seeds.empty())
+                plan.arms.reset();
+        }
+        double auxMs = elapsedMs(auxiliary);
         if (indexed && !selected.empty()) {
             const auto start = Clock::now();
-            CandidateDAG dag(query, rows, indexed->shape);
-            const char* setting = std::getenv("PCSM_SAFE_DCS");
-            const std::string_view columns = setting ? setting : "byte";
-            if (columns != "byte" && columns != "bits")
-                throw std::invalid_argument("PCSM_SAFE_DCS expects byte or bits");
-            support.roles = columns == "bits" ? dag.buildPacked(rows, delta, query, threads)
-                                              : dag.build(rows, delta, query, threads);
+            if (!adaptive && columns != "byte" && columns != "bits")
+                throw std::invalid_argument("PCSM_SAFE_DCS expects byte, bits or auto");
+            const auto strategy = adaptive ? (policy.columns ? "bits" : "skip") : columns;
+            if (strategy != "skip") {
+                CandidateDAG dag(query, rows, indexed->shape);
+                support.roles = strategy == "bits" ? dag.buildPacked(rows, delta, query, threads)
+                                                    : dag.build(rows, delta, query, threads);
+            }
             std::cout << "Index shape=" << (indexed->shape == IndexedMatching::Shape::Tree ? "tree" : "dag")
-                      << " columns=" << columns << " dcs_ms=" << elapsedMs(start) << '\n';
+                      << " columns=" << columns << " strategy=" << strategy << " dcs_ms=" << elapsedMs(start) << '\n';
         }
         if (delta.runs) {
             refine(rows, delta, types, threads, support.roles.get());
             types.compile(plan.orders, inputTypes);
+            if (adaptive && !selected.empty()) {
+                const auto start = Clock::now();
+                plan.intersections = std::make_unique<Intersections>();
+                plan.intersections->build(rows, delta, selected.size(), layout.band, threads);
+                auxMs += elapsedMs(start);
+            }
             plan.trials.reset(new Trial[plan.orders.size()]);
         }
         auto trace = openTrace();
@@ -122,10 +151,13 @@ void InterExecutor::SafeUpdates(size_t& edges, size_t& changed, size_t& positive
         if (applied && !rows.edge_labels)
             labels = std::max(labels, 1u);
         size_t sum = engine.num_positive_results_, changes = 0;
+        size_t wraps = 0, atCap = 0;
         for (size_t j = 0; j < applied; ++j) {
             const size_t i = selected[j];
             if (rows.edge_labels)
                 labels = std::max(labels, stream[i].label + 1);
+            wraps += pipeline.counts[j] > SIZE_MAX - sum;
+            atCap += pipeline.counts[j] == engine.max_num_results_;
             sum += pipeline.counts[j];
             changes += pipeline.counts[j] != 0;
             if (trace.is_open())
@@ -145,6 +177,7 @@ void InterExecutor::SafeUpdates(size_t& edges, size_t& changed, size_t& positive
             verifyGraph(data_graph_, rows, delta);
         if (applied == selected.size())
             edges = stream.size();
+        std::cout << "Accounting wraps=" << wraps << " at_cap=" << atCap << " aux_ms=" << auxMs << '\n';
         pipeline.report(plan, rows, delta, domains, index, layout, support, init_ms, match_ms, commit_ms);
         return;
     }

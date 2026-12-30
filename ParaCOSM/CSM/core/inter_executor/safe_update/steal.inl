@@ -28,7 +28,8 @@ inline bool Probe::donate(std::span<const Step> plan, size_t d, Required pivot,
     // Costs are DFS work units per visited sibling. Division keeps
     // the residual-work test bounded even on very wide frontiers.
     const size_t cost = std::max<size_t>(1, spent / sampled);
-    if (cost <= (level ? 1023u : 4095u) / candidates.size())
+    const size_t threshold = (level ? 1024u : 4096u) * (coarse ? 16u : 1u);
+    if (cost <= (threshold - 1) / candidates.size())
         return false;
     auto &p = *pool;
     std::unique_lock guard(p.lock, std::try_to_lock);

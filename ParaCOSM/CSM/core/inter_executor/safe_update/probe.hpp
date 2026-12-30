@@ -2,6 +2,8 @@
 
 #include "delta.hpp"
 #include "trial.hpp"
+#include "arms.hpp"
+#include "intersections.hpp"
 
 namespace paracosm::safe_update {
 
@@ -12,6 +14,7 @@ struct Probe {
     size_t home = 0;
     unsigned level = 0;
     bool borrower = false;
+    bool coarse = false;
     size_t work = 0;
     // Soft local work limit for the alternative during calibration.
     // An aborted tally is discarded before crediting this anchor.
@@ -40,7 +43,24 @@ struct Probe {
         if (!routes.empty())
             table.reset(new Entry[65536]);
     }
+    const Intersections *index = nullptr;
+    const Arms *arms = nullptr;
+    std::vector<uint64_t> sums;
+    std::vector<uint> counts;
+    std::vector<uint64_t> weighted;
+    bool finishWeighted(uint bound, uint pending);
+    bool foldTerminal(uint bound, uint pending);
+    void moveCounts(size_t i, int direction) {
+        if (!sums.empty())
+            for (auto [s, value] : arms->events[i])
+                sums[s] += uint64_t(value) * direction;
+        if (!counts.empty()) {
+            index->changes[2 * i].apply(counts.data(), weighted.data(), direction);
+            index->changes[2 * i + 1].apply(counts.data(), weighted.data(), direction);
+        }
+    }
     void advance(size_t i) {
+        moveCounts(i, 1);
         uint p = 2 * i;
         head[links[p + 1].to] = p;
         head[links[p].to] = p + 1;
@@ -162,6 +182,10 @@ struct Probe {
     void scan(std::span<const Step> plan, size_t d, Required pivot,
               std::span<const uint> candidates, uint first);
 
+    const Forest *forest = nullptr;
+    size_t product(const Forest &tree, uint components);
+    void countTree(size_t index);
+
     size_t browse(Branches &job);
     bool donate(std::span<const Step> plan, size_t d, Required pivot,
                 std::span<const uint> candidates, size_t spent, size_t sampled);
@@ -230,6 +254,10 @@ struct Probe {
             if (support && (!(support[path[0]] & plans[index][0].role) ||
                             !(support[path[1]] & plans[index][1].role)))
                 continue;
+            if (forest) {
+                countTree(index);
+                continue;
+            }
             tail = tails ? tails + index : nullptr;
             validSlots = 0;
             if (!alternative || alternative[index].empty()) {
@@ -284,6 +312,10 @@ struct Probe {
                     continue;
                 if (rows.runs && (!fits(path[0], plan[0].need) || !fits(path[1], plan[1].need)))
                     continue;
+                if (forest) {
+                    countTree(i);
+                    continue;
+                }
                 if (routes.empty() || !joinPath<false>(plan.size() - 2, routes[i], path[0], path[1], 0))
                     extend(plan, 2);
             }
@@ -294,8 +326,10 @@ struct Probe {
 
 } // namespace paracosm::safe_update
 
+#include "forest.inl"
 #include "leaf.inl"
 #include "dfs.inl"
 #include "steal.inl"
 #include "cycle.inl"
+#include "terminal.inl"
 #include "typed.inl"

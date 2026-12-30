@@ -46,6 +46,10 @@ struct PreparedQuery {
     std::vector<Plan> plans, alternatives;
     std::vector<Directions> routes;
     std::vector<Tail> tails;
+    std::vector<Forest> forest;
+    std::unique_ptr<Intersections> intersections;
+    std::unique_ptr<Arms> arms;
+    std::vector<uint> priority;
     Probe::Dispatch dispatch;
     std::unique_ptr<Trial[]> trials;
     bool indexed;
