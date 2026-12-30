@@ -4,7 +4,7 @@
 
 实测为 8 插槽 Xeon Platinum 8160、GNU C++ 12.4、CMake、OpenMP 和 oneTBB。[拓扑记录](../safe-update-cross/cpu.txt)说明处理器编号。Python 3.10 以上可运行评测和汇总脚本，任意精度静态核对另需 NumPy，实测版本为 1.26.4。按[数据准备说明](../safe-update-cross/REPRODUCE.md)运行 setup，将本机可信缓存及查询、清单放在 `$WORK` 下。Orkut-R 使用已核对的删除序列的逆向插入。原始删除流不能直接用于本实验。
 
-以下命令从包含历史记录的仓库根目录运行。旧版只增加[观测字段](metrics.patch)，包括每条更新的触顶数和累计回绕数。两个构建都保留原有的查询规划和 Safe Update 接口。
+以下命令从包含历史记录的仓库根目录运行。旧版只增加[观测字段](metrics.patch)，包括每条更新的触顶数和累计回绕数。主测固定在 cc3dad0，单环复测另加 423f41f。消融只在第四个独立副本应用 [force.patch](force.patch)，把搜索策略固定为自适应，允许单独指定候选列。
 
 ```bash
 set -euo pipefail
@@ -18,12 +18,16 @@ scratch=$(mktemp -d)
 cmp "$WORK/catalog.csv" "$cross/catalog.csv"
 cmp "$WORK/eligibility.csv" "$cross/eligibility.csv"
 
-for rev in a66abce cc3dad0; do
+for rev in a66abce cc3dad0 423f41f forced; do
     dir="$scratch/$rev"
     mkdir "$dir"
-    git archive "$rev" ParaCOSM/CSM | tar xf - -C "$dir"
+    source_rev=$rev
+    if [[ $rev == forced ]]; then source_rev=423f41f; fi
+    git archive "$source_rev" ParaCOSM/CSM | tar xf - -C "$dir"
     if [[ $rev == a66abce ]]; then
         patch -d "$dir" -p1 < "$study/metrics.patch"
+    elif [[ $rev == forced ]]; then
+        patch -d "$dir" -p1 < "$study/force.patch"
     fi
     cmake -G 'Unix Makefiles' -S "$dir/ParaCOSM/CSM" -B "$dir/cpu" \
         -DCMAKE_BUILD_TYPE=Release -DPCSM_ENABLE_CUDA=OFF -DCMAKE_CXX_COMPILER=g++-12
@@ -32,10 +36,14 @@ for rev in a66abce cc3dad0; do
 done
 old="$scratch/a66abce/bench"
 new="$scratch/cc3dad0/bench"
-build="$scratch/cc3dad0/cpu"
-cmake --build "$build" --target safe_update_invariants -j4
-OMP_WAIT_POLICY=PASSIVE OMP_NUM_THREADS=32 ctest --test-dir "$build" --output-on-failure
-OMP_WAIT_POLICY=PASSIVE OMP_NUM_THREADS=32 python3 ParaCOSM/CSM/scripts/check_auto_dcs.py "$build/bin/csm" 1000
+cycle="$scratch/423f41f/bench"
+forced="$scratch/forced/bench"
+for rev in cc3dad0 423f41f; do
+    build="$scratch/$rev/cpu"
+    cmake --build "$build" --target safe_update_invariants -j4
+    OMP_WAIT_POLICY=PASSIVE OMP_NUM_THREADS=32 ctest --test-dir "$build" --output-on-failure
+    OMP_WAIT_POLICY=PASSIVE OMP_NUM_THREADS=32 python3 "$scratch/$rev/ParaCOSM/CSM/scripts/check_auto_dcs.py" "$build/bin/csm" 1000
+done
 ```
 
 [基准入口](../safe-update-index/bench.cpp)在计时前恢复图，每个配置使用独立新进程。旧版和新版都用同一入口替换原 CLI。二进制摘要用于区分本轮实际执行的构建。路径和编译工具链可能改变摘要。
@@ -52,10 +60,25 @@ python3 "$study/results.py" "$out" --export "$scratch/trials"
 python3 "$study/chart.py" "$out"
 python3 "$study/prefixes.py" "$WORK" "$new" "$out/prefixes.csv"
 python3 "$study/exact.py" "$WORK" LS "$out/trials.csv" "$out/exact.csv"
+python3 "$study/confirm.py" "$WORK" "$old" "$new" "$out"
+python3 "$study/prefixes.py" "$WORK" "$cycle" "$out/cycle-prefixes.csv"
+cmp "$out/prefixes.csv" "$out/cycle-prefixes.csv"
+python3 "$study/ablation.py" "$out" --data "$WORK" --runs "$scratch/ablation" --exe "$forced"
+python3 "$study/confirm.py" "$WORK" "$old" "$cycle" "$out" --cycles
+python3 "$study/rings.py" "$out" --data "$WORK" --runs "$scratch/rings" \
+    --before "$old" --first "$new" --cycle "$cycle"
 python3 "$study/repeats.py" "$out" --data "$WORK" --runs "$scratch/repeats" --before "$old" --after "$new"
 ```
 
 可在原有输入和可执行文件不变时重复第一条测量命令，已完成的 JSON 会按元数据核对后复用。用 `results.py "$out" --export "$scratch/trials" --partial` 检查在途结果，仅汇总八个配置均已返回的文件。最终验收必须去掉 `--partial`。
+
+[prefixes.py](prefixes.py) 对每格一个文件检查前 4,096 条物理更新，开启图校验和计数跟踪。[exact.py](exact.py) 另读 LSBench 基础图和完整更新流，用静态匹配数之差独立检查启用交集统计或发生进位的输入。小候选域以外的角色按兼容签名分组，使用 Python 任意精度整数做子集计数，超出支持范围的结构记录原因。仅累计进位可恢复，若单条更新触顶则不能推出精确总数。
+
+[confirm.py](confirm.py) 检查主测中新完成、基线没有任何结果且静态核对没有覆盖的简单输入。加入 `--cycles` 时对单环复测组另做完整轨迹比较。两次都用 32 线程 SymBi，四个插槽各 8 个预留物理核，90 秒增量上限。按相同输入比较每次相关写入后的累计计数文件摘要、进位、变更数和最终图规模。只用于校验。空目录开始可以重算全部跟踪，继续原实验前应确保输入和构建不变。
+
+[ablation.py](ablation.py) 使用两组预留核。16 和 32 线程分别跨两个和四个插槽，每个插槽 8 个物理核。选择 LSBench 中 rank 小于 55、主测 auto 的四个配置都完成的活跃简单查询，每个规模按 rank 最多取前六个，再包括该范围内所有选择位图的输入。每组轮换执行 auto、skip、bits、byte，三轮都完成才计算中位数。编译补丁仅用于这个对照，常规构建的 `byte` 与 `bits` 仍保留原搜索路径。
+
+[rings.py](rings.py) 从单边标签、顶点标签数超过 16 的图选取简单连通、边数等于顶点数的查询，每轮剥离全部叶子。环至少四个顶点，或至少剥离四轮且总顶点数至少八个，就纳入复测。另选每格在上轮完成四种配置的前三个其他活跃简单查询作为对照。每个输入在同一插槽对轮换三个构建、两种算法和两个线程数。实测时用 `--wait-log` 读取主测标准输出，主测释放一对插槽才在该对上领取任务。复现时可如上顺序运行。主测期间也在预留核进行了测试、编译和消融，因此不同轮次之间会有带宽竞争差异。
 
 ## 口径
 
@@ -71,11 +94,13 @@ python3 "$study/repeats.py" "$out" --data "$WORK" --runs "$scratch/repeats" --be
 ```bash
 scratch=$(mktemp -d)
 study=docs/safe-update-balance
-cp "$study"/{trials,repeats}.csv "$scratch/"
+cp "$study"/{trials,repeats,rings,ablation}.csv "$scratch/"
 python3 -B "$study/results.py" "$scratch"
 python3 -B "$study/repeats.py" "$scratch"
 python3 -B "$study/chart.py" "$scratch"
-for file in summary.csv stages.csv scaling.csv transitions.csv counter.csv pairs.csv medians.csv speedups.svg; do
+python3 -B "$study/rings.py" "$scratch"
+python3 -B "$study/ablation.py" "$scratch"
+for file in summary.csv stages.csv scaling.csv transitions.csv counter.csv pairs.csv medians.csv speedups.svg ring-summary.csv ablation-medians.csv; do
     cmp "$scratch/$file" "$study/$file"
 done
 ```

@@ -1,0 +1,16 @@
+--- a/ParaCOSM/CSM/core/inter_executor/safe_updates.cpp
++++ b/ParaCOSM/CSM/core/inter_executor/safe_updates.cpp
+@@ -61,5 +61,5 @@
+         const char* setting = std::getenv("PCSM_SAFE_DCS");
+         const std::string_view columns = setting ? setting : "byte";
+-        const bool adaptive = columns == "auto";
++        const bool adaptive = true;  // Experiment only. Hold the search policy fixed.
+         auto selected = selectUpdates(data_graph_, data_graph_.neighbors_, engine, rows, types,
+                                       projection.width != 0, threads);
+@@ -120,5 +120,5 @@
+             if (!adaptive && columns != "byte" && columns != "bits")
+                 throw std::invalid_argument("PCSM_SAFE_DCS expects byte, bits or auto");
+-            const auto strategy = adaptive ? (policy.columns ? "bits" : "skip") : columns;
++            const auto strategy = columns == "auto" ? (policy.columns ? "bits" : "skip") : columns;
+             if (strategy != "skip") {
+                 CandidateDAG dag(query, rows, indexed->shape);

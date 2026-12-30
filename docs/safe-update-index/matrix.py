@@ -36,6 +36,8 @@ def run(node, row, algorithm, t, rep, resident, version):
         assert all(prior[k] == v for k, v in record.items())
         return
     cpus = [str((node + i // 16) * 48 + 2 * (i % 16)) for i in range(32 if opts.resident else t)]
+    if getattr(opts, 'spare', False):
+        cpus = [str((node + i // 8) * 48 + 32 + 2 * (i % 8)) for i in range(t)]
     env = {k: v for k, v in os.environ.items() if not k.startswith(('OMP_', 'GOMP_', 'PCSM_'))}
     env.update(OMP_NUM_THREADS=str(t), OMP_DYNAMIC='FALSE', OMP_PROC_BIND='true',
                GOMP_CPU_AFFINITY=' '.join(cpus))
