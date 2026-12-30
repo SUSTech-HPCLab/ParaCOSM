@@ -10,7 +10,7 @@ import subprocess
 from tempfile import TemporaryDirectory
 
 
-def check(exe, data, r, threads, algo, path, mode="safe_parallel", node=0, layout=None):
+def check(exe, data, r, threads, algo, path, mode="safe_parallel", node=0, layout=None, verify=False):
     query = data / r["path"]
     assert hashlib.sha256(query.read_bytes()).hexdigest() == r["sha256"]
     cpus = [str((node + i // 16) * 48 + 2 * (i % 16)) for i in range(threads)]
@@ -27,7 +27,8 @@ def check(exe, data, r, threads, algo, path, mode="safe_parallel", node=0, layou
         GOMP_CPU_AFFINITY=" ".join(cpus),
     )
     if layout:
-        env.pop("PCSM_SAFE_VERIFY")
+        if not verify:
+            env.pop("PCSM_SAFE_VERIFY")
         env["PCSM_SAFE_DCS"] = layout
     cmd = [
         "taskset",
@@ -57,6 +58,8 @@ def check(exe, data, r, threads, algo, path, mode="safe_parallel", node=0, layou
     if p.returncode or "DONE " not in p.stdout:
         raise RuntimeError((meta, p.returncode, p.stdout[-500:], p.stderr[-500:]))
     summary = dict(re.findall(r"(\w+)=(\S+)", p.stdout))
+    if verify:
+        assert f"Verified graph edges={summary['final']}" in p.stdout
     trace = path.read_bytes()
     lines = [tuple(map(int, line.split())) for line in trace.splitlines()]
     assert int(summary["edges"]) == 4096 and int(summary["neg"]) == 0

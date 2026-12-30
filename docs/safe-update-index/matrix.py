@@ -29,6 +29,8 @@ def run(node, row, algorithm, t, rep, resident, version):
                   binary=binary, resident=opts.resident, mode=opts.mode, limit=opts.limit, cap=opts.seconds)
     if getattr(opts, 'layout_pair', False):
         record['layout'] = 'bits' if folder == opts.compare[1] else 'byte'
+    if getattr(opts, 'layouts', None):
+        record['layout'] = opts.layouts[folder]
     if output.exists():
         prior = json.loads(output.read_text())
         assert all(prior[k] == v for k, v in record.items())
@@ -82,7 +84,7 @@ def run(node, row, algorithm, t, rep, resident, version):
         record['status'] = 'WATCHDOG'
     record['wall'] = round(wall, 5)
     for line in msg.splitlines():
-        if line.startswith(('PREP ', 'READY ', 'DONE ', 'Parallel ', 'Index ')):
+        if line.startswith(('PREP ', 'READY ', 'DONE ', 'Parallel ', 'Index ', 'Accounting ')):
             for k, v in re.findall(r'(\w+)=(\S+)', line):
                 record['kernel' if k == 'algorithm' else k] = v
     output.with_suffix('.part').write_text(json.dumps(record))

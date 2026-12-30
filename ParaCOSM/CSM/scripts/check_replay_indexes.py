@@ -1,4 +1,5 @@
 """Closed-form prefix oracles for the optional replay summaries."""
+
 from pathlib import Path
 import os
 import random
@@ -10,16 +11,16 @@ from tempfile import TemporaryDirectory
 
 def two_hop():
     # Count A-B-A-C, excluding the immediate return to the first A.
-    labels = [20]*150 + [1]*120 + [3]*50
+    labels = [20] * 150 + [1] * 120 + [3] * 50
     rng = random.Random(3240)
-    edges = [(u, v, 0) for u in range(150) for v in range(150, 320) if rng.random() < .7]
+    edges = [(u, v, 0) for u in range(150) for v in range(150, 320) if rng.random() < 0.7]
     rng.shuffle(edges)
     # Four distinct, forced leaves keep the same formula on a
     # longer query. All these edges are present before replay starts.
     labels += [4, 5, 6, 7]
-    edges[:0] = [(c, l, 0) for c in range(270, 320) for l in range(320, 324)]
+    edges[:0] = [(c, leaf, 0) for c in range(270, 320) for leaf in range(320, 324)]
     adj = [[] for _ in labels]
-    degree = [0]*150
+    degree = [0] * 150
 
     def apply(u, v, _):
         if v >= 320:
@@ -31,21 +32,22 @@ def two_hop():
         adj[v].append(u)
         adj[u].append(v)
         return change
+
     q = [(0, 1, 0), (1, 2, 0), (2, 3, 0)] + [(3, i, 0) for i in range(4, 8)]
     query = [20, 1, 20, 3, 4, 5, 6, 7], q
-    return labels, edges, apply, query, 'arms'
+    return labels, edges, apply, query, "arms"
 
 
 def spoke_join(k):
     # One centre has a weighted spoke. k other ordered spokes
     # each require both centres and must avoid the weighted one.
     n = 4500
-    labels = [0]*(2 + 3*n)
+    labels = [0] * (2 + 3 * n)
     edges = []
-    for i in range(2, n+2):
-        edges.extend([(0, i, 1), (1, i, 2), (i, n+i, 3), (i, 2*n+i, 3)])
+    for i in range(2, n + 2):
+        edges.extend([(0, i, 1), (1, i, 2), (i, n + i, 3), (i, 2 * n + i, 3)])
     random.Random(k).shuffle(edges)
-    mask, degree = [0]*(n+2), [0]*(n+2)
+    mask, degree = [0] * (n + 2), [0] * (n + 2)
     common = total = weight = overlap = 0
 
     def apply(u, v, label):
@@ -68,14 +70,15 @@ def spoke_join(k):
         previous = total
         total = overlap * extra + (weight - overlap) * other
         return total - previous
-    q = [(0, 2, 1), (2, 3, 3)] + [(u, i, u+1) for u in (0, 1) for i in range(4, k+4)]
-    return labels, edges, apply, ([0]*(k+4), q), 'weighted'
+
+    q = [(0, 2, 1), (2, 3, 3)] + [(u, i, u + 1) for u in (0, 1) for i in range(4, k + 4)]
+    return labels, edges, apply, ([0] * (k + 4), q), "weighted"
 
 
 def heavy_first():
     # One fixed A centre has every B neighbour and a single D leaf.
     # An incoming B-C closes a triangle iff A-C has already arrived.
-    labels = [20] + [1]*2048 + [2]*321 + [3]
+    labels = [20] + [1] * 2048 + [2] * 321 + [3]
     edges = [(0, i, 0) for i in range(1, 2049)] + [(0, len(labels) - 1, 0)]
     rng = random.Random(5901)
     batches = []
@@ -84,7 +87,7 @@ def heavy_first():
         batches.extend((b, c, 0) for b in rng.sample(range(1, 2049), 56))
     rng.shuffle(batches)
     edges.extend(batches)
-    degree, active = [0]*len(labels), set()
+    degree, active = [0] * len(labels), set()
 
     def apply(u, v, _):
         if not (2049 <= v < 2370):
@@ -96,7 +99,7 @@ def heavy_first():
         return int(v in active)
 
     query = [20, 1, 2, 3], [(0, 1, 0), (1, 2, 0), (0, 2, 0), (0, 3, 0)]
-    return labels, edges, apply, query, 'priority'
+    return labels, edges, apply, query, "priority"
 
 
 def run(exe, root, case):
@@ -104,41 +107,65 @@ def run(exe, root, case):
     cut = len(edges) // 5
 
     def vertices(ls):
-        return ''.join(f'v {i} {l}\n' for i, l in enumerate(ls))
+        return "".join(f"v {i} {label}\n" for i, label in enumerate(ls))
 
     def lines(es):
-        return ''.join(f'e {u} {v} {l}\n' for u, v, l in es)
+        return "".join(f"e {u} {v} {label}\n" for u, v, label in es)
 
-    (root/'d').write_text(vertices(labels) + lines(edges[:cut]))
-    (root/'q').write_text(vertices(pattern) + lines(query))
+    (root / "d").write_text(vertices(labels) + lines(edges[:cut]))
+    (root / "q").write_text(vertices(pattern) + lines(query))
     # Reversed duplicates include a hub entry far beyond the inline
     # predecessor scan. They must not change the graph or prefix trace.
-    repeated = edges[:13] + edges[cut:cut+7]
+    repeated = edges[:13] + edges[cut : cut + 7]
     repeated += [e for e in edges[cut:] if e[0] == 0][:5]
-    (root/'u').write_text(lines(edges[cut:]) + lines([(v, u, l) for u, v, l in repeated]))
+    (root / "u").write_text(lines(edges[cut:]) + lines([(v, u, label) for u, v, label in repeated]))
     deltas = [apply(*e) for e in edges][cut:]
     assert len(deltas) > 8192
-    for threads, algo, cap in ((16, 'parallel_symbi', 19), (32, 'parallel_turboflux', 2**32-1)):
-        trace = root/'log'
+    for threads, algo, cap in ((16, "parallel_symbi", 19), (32, "parallel_turboflux", 2**32 - 1)):
+        trace = root / "log"
         trace.unlink(missing_ok=True)
-        env = dict(os.environ, PCSM_SAFE_TRACE=str(trace), PCSM_SAFE_DCS='auto', PCSM_SAFE_VERIFY='1')
-        log = subprocess.check_output([
-            exe, '-q', root/'q', '-d', root/'d', '-u', root/'u', '-a', algo, '-m', 'safe_parallel',
-            '-t', str(threads), '--max-results', str(cap), '--report-initial', '0',
-            '--auto-tuning', '0', '--print-prep', '0'], text=True, timeout=40, env=env)
-        fields = dict(re.findall(r'(\w+)=(\S+)', log))
-        assert int(fields[feature]) and int(fields['partitions']) > 1, log
-        assert int(fields['applied']) == len(deltas), log
+        env = dict(os.environ, PCSM_SAFE_TRACE=str(trace), PCSM_SAFE_DCS="auto", PCSM_SAFE_VERIFY="1")
+        log = subprocess.check_output(
+            [
+                exe,
+                "-q",
+                root / "q",
+                "-d",
+                root / "d",
+                "-u",
+                root / "u",
+                "-a",
+                algo,
+                "-m",
+                "safe_parallel",
+                "-t",
+                str(threads),
+                "--max-results",
+                str(cap),
+                "--report-initial",
+                "0",
+                "--auto-tuning",
+                "0",
+                "--print-prep",
+                "0",
+            ],
+            text=True,
+            timeout=40,
+            env=env,
+        )
+        fields = dict(re.findall(r"(\w+)=(\S+)", log))
+        assert int(fields[feature]) and int(fields["partitions"]) > 1, log
+        assert int(fields["applied"]) == len(deltas), log
         tally = 0
         records = trace.read_text().splitlines()
         assert len(records) == len(deltas), log
         for j, delta in enumerate(deltas):
             tally += delta if cap == 2**32 - 1 else min(delta, cap)
-            assert records[j] == f'{j} {tally} 0', (j, tally, records[j], log)
+            assert records[j] == f"{j} {tally} 0", (j, tally, records[j], log)
 
 
-if __name__ == '__main__':
+if __name__ == "__main__":
     with TemporaryDirectory() as tmp:
         for case in (two_hop(), spoke_join(2), spoke_join(3), heavy_first()):
             run(sys.argv[1], Path(tmp), case)
-    print('PASS arm, weighted intersection and prioritized replay checks')
+    print("PASS arm, weighted intersection and prioritized replay checks")
