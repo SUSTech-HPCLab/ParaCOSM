@@ -125,6 +125,34 @@ inline void Probe::extend(std::span<const Step> plan, size_t d) {
     expand(plan, d);
 }
 
+// Three distinct labels. At most one role can coincide with an earlier
+// vertex. Remove every completion using that vertex, consulting only the
+// visible rows (including the frozen heads of a borrowed range).
+inline size_t Probe::excluded(uint u, const Step &middle, const Step &last) const {
+    const bool start = !middle.same.empty(), closed = last.back.size() == 2;
+    const auto &blocked = start ? middle : last;
+    const uint w = path[blocked.same.front()];
+    if ((start || closed) && !has(u, w, 0, blocked.label))
+        return 0;
+    const uint label = start ? last.label : middle.label;
+    if (start && !closed) {
+        size_t degree = rows.neighbors(w, label).size();
+        for (uint p = head[w]; p != none; p = links[p].next)
+            degree += links[p].label == label;
+        return degree;
+    }
+    uint v = w;
+    if (rows.neighbors(v, label).size() < rows.neighbors(u, label).size())
+        std::swap(u, v);
+    size_t count = 0;
+    for (uint x : rows.neighbors(u, label))
+        count += has(v, x, 0, label);
+    for (uint p = head[u]; p != none; p = links[p].next)
+        if (links[p].label == label)
+            count += has(v, links[p].to, 0, label);
+    return count;
+}
+
 inline void Probe::expand(std::span<const Step> plan, size_t d) {
     // The suffix key includes both bound endpoints (or fixed anchors).
     // All other prefix vertices excluded by the path join can only
@@ -133,6 +161,17 @@ inline void Probe::expand(std::span<const Step> plan, size_t d) {
         joinPath<true>(plan.size() - d, tail->labels, path[tail->left], path[tail->right], d))
         return;
     const Step &step = plan[d];
+    if (step.summary && arms && d + 2 == plan.size()) {
+        const uint u = path[step.back.front().parent];
+        const auto slot = arms->slots[u];
+        if (slot != Forest::none) {
+            auto count = (borrower ? borrowedSums : sums.data())[slot + step.summary - 1];
+            if (!step.same.empty() || !plan.back().same.empty())
+                count -= excluded(u, step, plan.back());
+            total += std::min<size_t>(cap - total, count);
+            return;
+        }
+    }
     if (step.simple) {
         if (d + 1 == plan.size()) {
             total += std::min(leaf(step, d), cap - total);

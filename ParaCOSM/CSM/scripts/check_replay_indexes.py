@@ -102,6 +102,66 @@ def heavy_first():
     return labels, edges, apply, query, "priority"
 
 
+def branched_cycle(length, overlap=False):
+    # Distinct labels make each arm independent once the cut vertex
+    # is fixed. Recount each changed component directly after insertion.
+    rng = random.Random(length)
+    pattern = [20] + list(range(1, 9))
+    if overlap:
+        pattern[7] = pattern[1]
+    q = [(i, i + 1, 0) for i in range(length - 1)] + [(0, length - 1, 0), (0, length, 0)]
+    q += [(i, i + 1, 0) for i in range(length, len(pattern) - 1)]
+    groups, labels, edges, owner = [], [], [], []
+    for block in range(10):
+        parts = []
+        for i, label in enumerate(pattern):
+            if overlap and i == 7:
+                parts.append(parts[1])
+                continue
+            size = 42 if i in (1, 2, 7, 8) else 2
+            parts.append(range(len(labels), len(labels) + size))
+            labels.extend([label] * size)
+            owner.extend([block] * size)
+        groups.append(parts)
+        for a, b, _ in q:
+            edges.extend((i, j, 0) for i in parts[a] for j in parts[b] if rng.random() < 0.87)
+    rng.shuffle(edges)
+    outs = [set() for _ in labels]
+    totals = [0] * len(groups)
+    end_degree = [0] * len(labels)
+
+    def apply(u, v, _):
+        outs[u].add(v)
+        block = owner[u]
+        layers = groups[block]
+        # Count backwards from the end of the chain.
+        if labels[v] == pattern[8]:
+            end_degree[u] += 1
+        values = {x: end_degree[x] for x in layers[7]}
+        for i in range(6, length - 1, -1):
+            values = {x: sum(values[y] for y in outs[x]) for x in layers[i]}
+        now = 0
+        for root in layers[0]:
+            ways = {x: 1 for x in layers[length - 1] if x in outs[root]}
+            for i in range(length - 2, 0, -1):
+                ways = {x: sum(ways.get(y, 0) for y in outs[x]) for x in layers[i]}
+            now += sum(ways.get(y, 0) for y in outs[root]) * sum(values.get(y, 0) for y in outs[root])
+            if overlap:
+                # Remove products where the first cycle role and the
+                # penultimate chain role use the very same vertex.
+                paths = {root: 1}
+                for i in range(length, 7):
+                    paths = {
+                        y: sum(n for x, n in paths.items() if y in outs[x]) for y in layers[i]
+                    }
+                for x, n in paths.items():
+                    now -= n * sum(ways[y] * end_degree[y] for y in outs[x] & outs[root])
+        prev, totals[block] = totals[block], now
+        return now - prev
+
+    return labels, edges, apply, (pattern, q), "arms" if length == 3 else "ring"
+
+
 def run(exe, root, case):
     labels, edges, apply, (pattern, query), feature = case
     cut = len(edges) // 5
@@ -166,6 +226,14 @@ def run(exe, root, case):
 
 if __name__ == "__main__":
     with TemporaryDirectory() as tmp:
-        for case in (two_hop(), spoke_join(2), spoke_join(3), heavy_first()):
+        for case in (
+            two_hop(),
+            spoke_join(2),
+            spoke_join(3),
+            heavy_first(),
+            branched_cycle(3),
+            branched_cycle(4),
+            branched_cycle(3, overlap=True),
+        ):
             run(sys.argv[1], Path(tmp), case)
     print("PASS arm, weighted intersection and prioritized replay checks")

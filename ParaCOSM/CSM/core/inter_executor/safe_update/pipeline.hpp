@@ -66,6 +66,7 @@ struct Pipeline {
             worker.alternative = plan.alternatives.empty() ? nullptr : plan.alternatives.data();
             worker.trials = plan.trials.get();
             worker.tails = plan.tails.empty() ? nullptr : plan.tails.data();
+            worker.alternativeTails = plan.alternativeTails.empty() ? nullptr : plan.alternativeTails.data();
             size_t cursor = 0, done = 0;
             // Neighbouring workers share a queue and its incoming heads.
             const int team = omp_get_num_threads();

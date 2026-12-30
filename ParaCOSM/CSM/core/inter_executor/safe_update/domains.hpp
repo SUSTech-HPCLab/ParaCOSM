@@ -37,6 +37,7 @@ struct Branches {
     const Tail *tail;
     uint *head;
     size_t ownerNode;
+    const uint64_t *sums;
     alignas(64) std::atomic<size_t> next{0};
     size_t helpers = 0, sum = 0, stolen = 0;
     size_t grain = 1, fanout = 1;

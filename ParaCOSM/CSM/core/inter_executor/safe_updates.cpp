@@ -83,6 +83,8 @@ void InterExecutor::SafeUpdates(size_t& edges, size_t& changed, size_t& positive
 
         const Policy policy = adaptive ? Policy(query, rows, plan, projection.width, delta, selected.size())
                                        : Policy{};
+        if (policy.ring)
+            plan.prepareRings(query, rows);
         if (policy.factored)
             for (const auto &order : plan.orders)
                 plan.forest.emplace_back(query, rows, order);
@@ -101,11 +103,14 @@ void InterExecutor::SafeUpdates(size_t& edges, size_t& changed, size_t& positive
         if (policy.skew && !policy.factored)
             plan.priority = prioritize(rows, delta, layout, selected.size(), threads);
         // Short trees seldom amortize the extra two-hop row pass.
-        if (projection.width && !plan.forest.empty() && query.NumVertices() >= 8 &&
+        if (projection.width && (!plan.forest.empty() || policy.deep) && query.NumVertices() >= 8 &&
             selected.size() >= 8192 && selected.size() <= 262144) {
             plan.arms = std::make_unique<Arms>();
             plan.arms->compile(plan.forest);
-            plan.arms->build(rows, delta, selected.size(), layout.band, threads);
+            const bool primary = policy.deep && plan.arms->compile(plan.plans);
+            const bool other = policy.deep && plan.arms->compile(plan.alternatives);
+            if (!plan.forest.empty() || primary || other)
+                plan.arms->build(rows, delta, selected.size(), layout.band, threads);
             if (plan.arms->seeds.empty())
                 plan.arms.reset();
         }
@@ -177,7 +182,8 @@ void InterExecutor::SafeUpdates(size_t& edges, size_t& changed, size_t& positive
             verifyGraph(data_graph_, rows, delta);
         if (applied == selected.size())
             edges = stream.size();
-        std::cout << "Accounting wraps=" << wraps << " at_cap=" << atCap << " aux_ms=" << auxMs << '\n';
+        std::cout << "Accounting wraps=" << wraps << " at_cap=" << atCap << " aux_ms=" << auxMs
+                  << " ring=" << policy.ring << " deep=" << policy.deep << '\n';
         pipeline.report(plan, rows, delta, domains, index, layout, support, init_ms, match_ms, commit_ms);
         return;
     }

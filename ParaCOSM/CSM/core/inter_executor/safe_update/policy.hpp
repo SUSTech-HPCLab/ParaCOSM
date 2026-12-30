@@ -9,6 +9,35 @@ namespace paracosm::safe_update {
 // Typed one-label joins already refine domains on their own.
 struct Policy {
     bool columns = false, skew = false, factored = false;
+    bool ring = false, deep = false;
+
+    // Peel one layer of leaves at a time. A single remaining cycle of
+    // at least four vertices can have a three-role path suffix. Long
+    // branches can also amortize maintaining small terminal summaries.
+    void inspectCycle(const Graph &q) {
+        std::array<uint, 32> neighbors{};
+        uint pending = 0;
+        for (uint i = 0; i < q.NumVertices(); ++i) {
+            pending |= 1u << i;
+            for (uint j : q.GetNeighbors(i))
+                neighbors[i] |= 1u << j;
+        }
+        uint depth = 0;
+        while (pending) {
+            uint leaves = 0;
+            for (uint m = pending; m; m &= m - 1) {
+                uint i = std::countr_zero(m);
+                if (std::has_single_bit(neighbors[i] & pending))
+                    leaves |= 1u << i;
+            }
+            if (!leaves)
+                break;
+            pending ^= leaves;
+            ++depth;
+        }
+        ring = std::popcount(pending) >= 4;
+        deep = depth >= 4 && q.NumVertices() >= 8;
+    }
     static bool localConflicts(const Graph &q) {
         for (uint i = 0; i < q.NumVertices(); ++i)
             for (uint j = 0; j < i; ++j) {
@@ -34,6 +63,8 @@ struct Policy {
         const bool typed = rows.runs && rows.runs->vl == 1;
         const bool grouped = plan.indexed && projected;
         factored = tree && ((rows.runs && !typed) || (grouped && localConflicts(q)));
+        if (grouped && q.NumEdges() == q.NumVertices())
+            inspectCycle(q);
         if (grouped && n >= 4096) {
             // Sample actual update endpoints. A large maximum relative
             // to the mean warrants finer tickets and early heavy claims.

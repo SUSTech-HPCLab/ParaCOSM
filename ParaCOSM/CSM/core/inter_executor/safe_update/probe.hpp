@@ -34,6 +34,7 @@ struct Probe {
     const Delta::Run *runs;
     Path path{};
     const Tail *tails = nullptr;
+    const Tail *alternativeTails = nullptr;
     const Tail *tail = nullptr;
     size_t prefix = 0;
     size_t total = 0;
@@ -45,6 +46,7 @@ struct Probe {
     }
     const Intersections *index = nullptr;
     const Arms *arms = nullptr;
+    const uint64_t *borrowedSums = nullptr;
     std::vector<uint64_t> sums;
     std::vector<uint> counts;
     std::vector<uint64_t> weighted;
@@ -184,6 +186,7 @@ struct Probe {
 
     const Forest *forest = nullptr;
     size_t product(const Forest &tree, uint components);
+    size_t excluded(uint u, const Step &middle, const Step &last) const;
     void countTree(size_t index);
 
     size_t browse(Branches &job);
@@ -264,6 +267,11 @@ struct Probe {
                 extend(plans[index], 2);
                 continue;
             }
+            auto run = [&](bool other) {
+                if (alternativeTails)
+                    tail = (other ? alternativeTails : tails) + index;
+                extend(other ? alternative[index] : plans[index], 2);
+            };
             auto &trial = trials[index];
             if (support) {
                 const auto started = work;
@@ -277,16 +285,14 @@ struct Probe {
                     // product. Limit speculative exploration during training.
                     if (warmup && other)
                         allowance = started + 65536;
-                    extend(other ? alternative[index] : plans[index], 2);
+                    run(other);
                     const bool complete = work <= allowance;
                     allowance = SIZE_MAX;
                     return complete;
                 });
                 continue;
             }
-            trial.alternating([&](bool other) {
-                extend(other ? alternative[index] : plans[index], 2);
-            });
+            trial.alternating(run);
         }
         return total;
     }

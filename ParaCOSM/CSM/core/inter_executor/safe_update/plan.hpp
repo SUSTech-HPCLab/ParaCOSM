@@ -25,6 +25,7 @@ struct Step {
     uint8_t boundNeighbors = 0;
     bool localLeaf = false;
     bool reusePair = false;
+    uint8_t summary = 0;
 };
 using Plan = std::vector<Step>;
 using Path = std::array<uint,32>;
@@ -396,7 +397,7 @@ inline void orderByWidth(const Graph &q, std::vector<uint> &order, uint keyLimit
 
 // The remaining vertices must form one degree-two path. Its endpoints
 // can touch the same prefix vertex (a ring through an articulation).
-// Plans with leaves may have been reordered by orderLeaves, so skip them.
+// Use the final search order if leaves have been reordered.
 struct Tail {
     size_t start = 0;
     uint left = 0, right = 0;

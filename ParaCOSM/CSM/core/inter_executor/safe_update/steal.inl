@@ -35,7 +35,8 @@ inline bool Probe::donate(std::span<const Step> plan, size_t d, Required pivot,
     std::unique_lock guard(p.lock, std::try_to_lock);
     if (!guard || !p.idle || p.offer)
         return false;
-    Branches job{plan, d, level + 1, pivot, candidates, path, tail, head.data, home};
+    Branches job{plan, d, level + 1, pivot, candidates, path, tail, head.data, home,
+                 borrower ? borrowedSums : sums.data()};
     // Snapshot under the lock. Later changes in idle count affect
     // only load balance, never which candidates belong to this job.
     job.fanout = 1 + p.idle;
@@ -116,6 +117,7 @@ inline void Probe::retire(Domains &domains, int team, Commit commit) {
         validSlots = 0;
         path = job.path;
         head.data = job.head;
+        borrowedSums = job.sums;
         tail = job.tail;
         total = 0;
         borrower = true;

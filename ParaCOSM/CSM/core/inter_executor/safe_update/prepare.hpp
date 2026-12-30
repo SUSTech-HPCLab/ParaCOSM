@@ -45,7 +45,7 @@ struct PreparedQuery {
     Orders orders;
     std::vector<Plan> plans, alternatives;
     std::vector<Directions> routes;
-    std::vector<Tail> tails;
+    std::vector<Tail> tails, alternativeTails;
     std::vector<Forest> forest;
     std::unique_ptr<Intersections> intersections;
     std::unique_ptr<Arms> arms;
@@ -81,6 +81,21 @@ struct PreparedQuery {
         }
         if (rows.runs && types.vl != 1)
             markTypedRequirements(types);
+    }
+
+    // Extract suffixes only after orderLeaves has settled each plan.
+    // Each endpoint and each prefix exclusion uses that order's indices.
+    void prepareRings(const Graph &q, const Rows &rows) {
+        auto suffixes = [&](const std::vector<Plan> &input, std::vector<Tail> &output) {
+            for (const auto &steps : input) {
+                std::vector<uint> order;
+                for (const auto &s : steps)
+                    order.push_back(std::countr_zero(s.role));
+                output.push_back(order.empty() ? Tail{} : findTail(q, order, rows.stride - 1));
+            }
+        };
+        suffixes(plans, tails);
+        suffixes(alternatives, alternativeTails);
     }
 
 private:
