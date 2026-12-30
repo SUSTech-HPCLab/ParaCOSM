@@ -33,6 +33,16 @@ def cases(trials):
                     loss, item = max(deltas)
                     if loss > 0:
                         picked[item] = picked[item] + "+" + reason if item in picked else reason
+    # Append all remaining negative scaling results without changing
+    # the ordering (and hence the lane) of the original selection.
+    picked = dict(sorted(picked.items()))
+    for item, times in sorted(pairs.items()):
+        if (
+            ("auto", "16") in times
+            and ("auto", "32") in times
+            and times["auto", "32"] > times["auto", "16"]
+        ):
+            picked.setdefault(item, "scaling")
     return picked
 
 
@@ -53,7 +63,7 @@ def run(args, picked):
     )
 
     def lane(i):
-        for j, (k, a) in enumerate(sorted(picked)[i::4]):
+        for j, (k, a) in enumerate(list(picked)[i::4]):
             # GraphFlow has no optional columns. Compare just the two releases.
             modes = ["before", "auto"] if a == "gf" else list(versions)
             for rep in range(3):

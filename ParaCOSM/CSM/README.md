@@ -43,6 +43,9 @@ matchers build read-only candidate domains over a known insertion stream.
 Choose `batch3` to exercise their original mutable DCS propagation instead.
 The default candidate layout is `byte`. Prefix the command with
 `PCSM_SAFE_DCS=bits` to use the optional packed candidate filters.
+Use `PCSM_SAFE_DCS=auto` for [runtime selection](../../docs/safe-update-balance/README.md)
+between packed columns and skipping optional columns. This also enables adaptive
+scheduling and replay summaries in the shared search code.
 Keep `--report-initial 0` when measuring incremental matching alone.
 
 Directory runs use the same matcher factory and isolate queries with fork.

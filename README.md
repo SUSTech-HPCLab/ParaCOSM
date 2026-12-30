@@ -50,6 +50,8 @@ For insertion streams with fixed vertices, use `-m safe_parallel --report-initia
 with `-a parallel_graphflow`, `-a parallel_turboflux` or `-a parallel_symbi`.
 See the [indexed Safe Update study](docs/safe-update-index/README.md) for
 the tree and DAG filters and the limits of the comparisons.
+Set `PCSM_SAFE_DCS=auto` to try [adaptive indexing and search scheduling](docs/safe-update-balance/README.md).
+The default remains `byte`.
 The [Safe Update guide](ParaCOSM/CSM/core/inter_executor/README.md) describes
 the ordered OpenMP and Taskflow modes, the parallel engine and their input limits.
 
