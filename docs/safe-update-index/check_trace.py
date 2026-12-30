@@ -10,7 +10,8 @@ import subprocess
 from tempfile import TemporaryDirectory
 
 
-def check(exe, data, r, threads, algo, path, mode="safe_parallel", node=0, layout=None, verify=False):
+def check(exe, data, r, threads, algo, path, mode="safe_parallel", node=0, layout=None, verify=False,
+          limit=4096, seconds=30):
     query = data / r["path"]
     assert hashlib.sha256(query.read_bytes()).hexdigest() == r["sha256"]
     cpus = [str((node + i // 16) * 48 + 2 * (i % 16)) for i in range(threads)]
@@ -38,13 +39,13 @@ def check(exe, data, r, threads, algo, path, mode="safe_parallel", node=0, layou
         data / "exp" / (r["ds"] + ".bin"),
         query,
         str(threads),
-        "4096",
-        "30",
+        str(limit),
+        str(seconds),
         mode,
         algo,
     ]
     path.unlink(missing_ok=True)
-    p = subprocess.run(cmd, env=env, text=True, capture_output=True, timeout=150)
+    p = subprocess.run(cmd, env=env, text=True, capture_output=True, timeout=seconds + 120)
     meta = dict(
         ds=r["ds"],
         size=r["size"],
@@ -62,7 +63,7 @@ def check(exe, data, r, threads, algo, path, mode="safe_parallel", node=0, layou
         assert f"Verified graph edges={summary['final']}" in p.stdout
     trace = path.read_bytes()
     lines = [tuple(map(int, line.split())) for line in trace.splitlines()]
-    assert int(summary["edges"]) == 4096 and int(summary["neg"]) == 0
+    assert int(summary["edges"]) == limit and int(summary["neg"]) == 0
     if mode == "safe_parallel":
         assert len(lines) == int(summary["applied"])
         if layout and lines:
@@ -70,7 +71,7 @@ def check(exe, data, r, threads, algo, path, mode="safe_parallel", node=0, layou
     previous = -1
     total = changed = 0
     for index, hits, neg in lines:
-        assert previous < index < 4096 and neg == 0 and total <= hits
+        assert previous < index < limit and neg == 0 and total <= hits
         changed += hits > total
         total, previous = hits, index
     assert total == int(summary["pos"]) and changed == int(summary["changed"])

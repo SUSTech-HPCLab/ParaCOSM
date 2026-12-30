@@ -67,6 +67,10 @@ cmp "$out/prefixes.csv" "$out/cycle-prefixes.csv"
 python3 "$study/ablation.py" "$out" --data "$WORK" --runs "$scratch/ablation" --exe "$forced"
 python3 "$study/confirm.py" "$WORK" "$old" "$cycle" "$out" --cycles
 python3 "$study/confirm.py" "$WORK" "$old" "$cycle" "$out" --cycles --seconds 420
+python3 "$study/prefixes.py" "$WORK" "$cycle" "$out/unresolved.csv" \
+    --unresolved "$out/ring-traces.csv" --before "$old"
+python3 "$study/prefixes.py" "$WORK" "$cycle" "$out/long-prefix.csv" \
+    --unresolved "$out/ring-traces.csv" --before "$old" --limits 1048576 --seconds 210
 python3 "$study/rings.py" "$out" --data "$WORK" --runs "$scratch/rings" \
     --before "$old" --first "$new" --cycle "$cycle"
 python3 "$study/repeats.py" "$out" --data "$WORK" --runs "$scratch/repeats" --before "$old" --after "$new"
