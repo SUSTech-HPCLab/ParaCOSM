@@ -1,0 +1,10 @@
+Wed Dec 30 19:51:11 UTC 2026
+100% tests passed, 0 tests failed out of 42
+Total Test time (real) = 544.08 sec
+Wed Dec 30 20:00:15 UTC 2026
+Test cost
+PASS 1000 adaptive prefix checks
+Test bits
+PASS 1000 adaptive prefix checks
+Wed Dec 30 20:05:08 UTC 2026
+Real prefixes passed 160

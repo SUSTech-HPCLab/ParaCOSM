@@ -37,7 +37,7 @@ def domains(n, edges, q):
     return allowed
 
 
-def terms(q, free, allowed):
+def terms(q, free, allowed, with_core=False):
     # Build blocks in decreasing graph degree order. Identifying two
     # roles adds one equality and multiplies the coefficient by -|block|.
     conflict = {a: {b for b in free if a != b and b not in q[a] and
@@ -70,8 +70,11 @@ def terms(q, free, allowed):
                 del adjacency[parent][leaf]
                 steps.append((leaf, parent, t))
             else:
-                raise ValueError("cyclic term")
-        yield coeff, steps
+                if not with_core:
+                    raise ValueError("cyclic term")
+                adjacency[leaf] = nbrs
+                break
+        yield (coeff, steps, adjacency) if with_core else (coeff, steps)
 
     yield from recurse(sorted(free, key=lambda x: -len(q[x])), [], 1)
 
@@ -91,19 +94,19 @@ def push(values, edge):
     return out
 
 
-def static_count(q, allowed, edges):
+def static_count(q, allowed, edges, core_join=None):
     small = {a: np.flatnonzero(d) for a, d in allowed.items() if d.sum() <= 16}
     if any(not len(d) for d in small.values()):
         return 0
     free = set(q) - small.keys()
-    assert small and free and prod(map(len, small.values())) <= 64
+    assert (small or core_join) and free and prod(map(len, small.values())) <= 64
     assert all(not (set(q[a]) & small.keys()) for a in small)
     selected = np.logical_or.reduce([allowed[a] for a in free])
     assert all(not selected[d].any() for d in small.values())
     where = np.full(len(selected), -1, np.int32)
     where[selected] = np.arange(selected.sum())
     candidates = {a: allowed[a][selected] for a in free}
-    algebra = list(terms(q, free, allowed))
+    algebra = list(terms(q, free, allowed, with_core=True))
     compact = {}
     for t in {q[a][b] for a in free for b in q[a] if b in free}:
         x, y = edges[t]
@@ -136,8 +139,9 @@ def static_count(q, allowed, edges):
         # Cache a message by the entire labelled expression within this
         # binding. Integer arrays promote to Python integers before overflow.
         cache = {}
-        for coeff, steps in algebra:
+        for coeff, steps, core in algebra:
             expr = {b: (b,) for b, _, _ in steps}
+            expr.update({b: (b,) for b in core})
             for b, parent, t in steps:
                 label = expr[b]
                 if (label, t) not in cache:
@@ -156,6 +160,16 @@ def static_count(q, allowed, edges):
                         break
                 else:
                     expr[parent] += ((label, t),)
+            if coeff and core:
+                if not core_join:
+                    raise ValueError("cyclic term")
+                weights = {}
+                for b in core:
+                    val = np.logical_and.reduce([masks[a] for a in b]).astype(np.uint64)
+                    for child in expr[b][1:]:
+                        val = multiply(val, cache[child])
+                    weights[b] = val
+                coeff *= core_join(core, weights, compact)
             total += coeff
     assert total >= 0
     return total
