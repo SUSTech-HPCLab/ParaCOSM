@@ -47,12 +47,15 @@ cmake --build build --target csm -j 8
 
 See the [build and test guide](ParaCOSM/CSM/README.md) for a runnable example.
 For insertion streams with fixed vertices, use `-m safe_parallel --report-initial 0`
-with `-a parallel_graphflow`, `-a parallel_turboflux` or `-a parallel_symbi`.
+with `-a parallel_graphflow`, `parallel_turboflux`, `parallel_symbi`, `parallel_newsp` or `parallel_calig`.
 See the [indexed Safe Update study](docs/safe-update-index/README.md) for
 the tree and DAG filters and the limits of the comparisons.
 Set `PCSM_SAFE_DCS=auto` to try [adaptive indexing and search scheduling](docs/safe-update-balance/README.md).
 Set `PCSM_SAFE_DCS=cost` to try the [shared cost model for DCS and subtree splitting](docs/safe-update-cost/README.md)
-with TurboFlux or SymBi. The default remains `byte`.
+with TurboFlux or SymBi. Both default to `byte`.
+The [NewSP and CaLiG Safe Update adapters](docs/safe-update-rings/README.md)
+default to `cost`. They use neighborhood cover and local injectivity filters,
+respectively. All four share the same prefix executor and typed quotient joins.
 The [Safe Update guide](ParaCOSM/CSM/core/inter_executor/README.md) describes
 the ordered OpenMP and Taskflow modes, the parallel engine and their input limits.
 

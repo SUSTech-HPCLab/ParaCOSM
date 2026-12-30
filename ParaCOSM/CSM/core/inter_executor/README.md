@@ -4,7 +4,7 @@
 
 ## 选择运行模式
 
-`safe_parallel` 支持 `parallel_graphflow`、`parallel_turboflux` 和 `parallel_symbi`。其余 Safe Update 模式使用 `parallel_graphflow`。要求固定顶点、仅插入边、正线程数和 3–32 个顶点的连通查询。匹配要求单射，不支持打印每个匹配。并行路径还要求插入流无自环。见[可运行的三角形示例](../../README.md)。
+`safe_parallel` 支持 `parallel_graphflow`、`parallel_turboflux`、`parallel_symbi`、`parallel_newsp` 和 `parallel_calig`。其余 Safe Update 模式使用 `parallel_graphflow`。要求固定顶点、仅插入边、正线程数和 3–32 个顶点的连通查询。匹配要求单射，不支持打印每个匹配。并行路径还要求插入流无自环。见[可运行的三角形示例](../../README.md)。
 
 | 参数 | 执行方式 |
 | --- | --- |
@@ -15,15 +15,17 @@
 
 ### 索引和可见性
 
-[IndexedMatching](../../matching_executor/indexed_matching.h) 按两端顶点标签和边标签建立有向查询边表。普通模式沿用可变 DCS 和逐次传播。`safe_parallel --report-initial 0` 只准备查询计划，进入增量阶段后再并行建立[候选索引](safe_update/candidates.hpp)。指定初始匹配时还会构造普通索引。
+[IndexedMatching](../../matching_executor/indexed_matching.h) 按两端顶点标签和边标签建立有向查询边表。TurboFlux 和 SymBi 的普通模式沿用可变 DCS 和逐次传播。`safe_parallel --report-initial 0` 只准备查询计划，进入增量阶段后再并行建立[候选索引](safe_update/candidates.hpp)。指定初始匹配时，TurboFlux 和 SymBi 还会构造普通索引，NewSP 和 CaLiG 使用 GraphFlow 单独计算初始图。
 
 TurboFlux 只沿查询生成树传播，SymBi 沿整个查询 DAG 传播。两者在初始图与所有有效插入的并集上，依次检查父节点和子节点的支持关系。任何前缀中的合法映射都能提供这些支持，因此索引只能用于剪枝。每次搜索仍通过本地回放头检查所有实际边及其标签。没有边版本号。只支持整段已知的插入流。完成后保留查询相关的图更新，不维护可供其他模式接续的动态 DCS。
 
-候选列默认每个顶点占一个字节。可在命令前指定 `PCSM_SAFE_DCS=bits`，将每个角色的候选列按 64 个顶点打包，并跳过被标签或必要边类型排除的顶点。用 `PCSM_SAFE_DCS=byte` 恢复默认。这两种固定布局只作用于 TurboFlux 和 SymBi 的 `safe_parallel`，不影响 GraphFlow。输出中的 `columns` 和 `dcs_ms` 分别表示布局和构建时间，见[完整实验和补充样本](../../../../docs/safe-update-index/README.md)。
+TurboFlux 和 SymBi 的候选列默认每个顶点占一个字节。可在命令前指定 `PCSM_SAFE_DCS=bits`，将每个角色的候选列按 64 个顶点打包，并跳过被标签或必要边类型排除的顶点。用 `PCSM_SAFE_DCS=byte` 恢复默认。GraphFlow 不构建这些候选列。输出中的 `columns` 和 `dcs_ms` 分别表示布局和构建时间，见[完整实验和补充样本](../../../../docs/safe-update-index/README.md)。
+
+NewSP 与 CaLiG 的 [Safe Update 适配器](safe_update/neighborhood.hpp)默认使用 `cost`。NewSP 按邻居标签与边标签检查数量。CaLiG 进一步在每组内找互不相同的邻居来支持各个查询角色。对于这两个适配器，`byte` 强制扫描邻居，`bits` 可从已有分组和频次掩码取得数量。两者均复用前缀搜索，未调用独立 NewSP 程序或维护可变 CaLiG 索引。
 
 ### 自适应筛选与回放
 
-设置 `PCSM_SAFE_DCS=auto` 后，[运行时策略](safe_update/policy.hpp)根据去重后的更新量、图的大小、边类型数和查询结构决定是否构建可选候选列。`Index` 行的 `shape` 标明匹配器的传播结构，`columns=auto` 对应的 `strategy=bits` 表示实际构建了位图，`strategy=skip` 表示跳过。单顶点标签的类型化搜索仍会细化候选域。GraphFlow 没有这个 DCS 构建步骤，显式指定 `auto` 时也能启用共享搜索优化。
+设置 `PCSM_SAFE_DCS=auto` 后，[运行时策略](safe_update/policy.hpp)根据去重后的更新量、图的大小、边类型数和查询结构决定是否构建可选候选列。`Index` 行的 `shape` 标明匹配器的传播结构，`columns=auto` 对应的 `strategy=bits` 表示实际构建了对应的紧凑筛选器，`strategy=skip` 表示跳过。单顶点标签的类型化搜索仍会细化候选域。GraphFlow 没有这个 DCS 构建步骤，显式指定 `auto` 时也能启用共享搜索优化。
 
 * 高度倾斜的投影图使用更小的任务块。在分区内提早认领部分高代价更新，回放头按需要前进或回退。取消时按原始位置提交连续前缀。
 * [树形查询](safe_update/forest.hpp)把相同标签引起的单射冲突纳入分支依赖。只有所有边和冲突都分开的子问题才能相乘。[两跳路径计数](safe_update/arms.hpp)将中间点排除原路返回后的贡献累加到父顶点。
@@ -38,8 +40,8 @@ TurboFlux 只沿查询生成树传播，SymBi 沿整个查询 DAG 传播。两�
 使用 `PCSM_SAFE_DCS=cost` 开启[运行时代价模型](safe_update/cost.hpp)。保留 `byte` 默认值和原有 `auto` 选项。模型最多抽取 512 条去重后的相关更新，从匹配的锚边向后看两层，用候选访问量估算筛选收益和列构建成本。搜索时用已经展开的兄弟分支的平均工作更新估计，结合剩余宽度、递归深度和空闲线程数决定是否[拆分](safe_update/steal.inl)以及每次领取多少候选。原有同插槽共享和跨插槽整块调度继续生效。可选搜索顺序交替采样完整更新，避免一次高开销的配对试跑直接否决备选顺序。
 
 * 对稠密、按顶点标签分组的查询，[局部位集](safe_update/window.inl)只在固定回放前缀内有效。每个剩余角色最多 64 个候选，相邻角色检查可见边，同标签角色排除重用。超宽或耗尽计算预算时丢弃整个局部结果，交回原搜索路径。
-* 对单顶点标签、多个边标签的图，先完成必要的候选域筛选。如果存在小的独立分隔集，可枚举它的单射绑定。[中心与分支](safe_update/separator.hpp)增量维护邻居交集和叶子权重。[商图森林](safe_update/quotient.hpp)在所有非零合并项均为森林时，按后序将变化向根传播。两条路径都用容斥消除非单射项，按更新计算差值后再应用结果上限。超过工作量、内存或算术界限均回退。取消时仅提交已完成的连续前缀，两条分解路径在完成归并前可放弃整批。
-* `Index` 的 `visits`、`peak`、`build`、`avoid`、`handoff` 是启发式估计。实际构建看 `strategy`，DFS 内成功的非空候选域位集求值次数看 `joins`，分解路径看 `algorithm=separator` 或 `algorithm=quotient`。分解任务按绑定或容斥项拆分，`jobs` 按每个任务负责的输出份额折算。此时 `lag_ms` 也包含最终归并等待。见[实验和复现](../../../../docs/safe-update-cost/README.md)。
+* 对单顶点标签、多个边标签的图，先完成必要的候选域筛选。如果存在小的独立分隔集，可枚举它的单射绑定。[中心与分支](safe_update/separator.hpp)增量维护邻居交集和叶子权重。[商图计算](safe_update/quotient.hpp)也允许空分隔集。森林部分按后序将变化向根传播，[带环部分](safe_update/core_plan.inl)按端点对维护路径权重或按候选元组维护尚未满足的约束。两条路径都用容斥消除非单射项，按更新计算差值后再应用结果上限。超过工作量、内存或算术界限均回退。取消时仅提交已完成的连续前缀，两条分解路径在完成归并前可放弃整批。
+* `Index` 的 `visits`、`peak`、`build`、`avoid`、`handoff` 是启发式估计。实际构建看 `strategy`，DFS 内成功的非空候选域位集求值次数看 `joins`，分解路径看 `algorithm=separator`、`algorithm=quotient` 或 `algorithm=cyclic_quotient`。分解任务按绑定、容斥项和连续前缀分区拆分，`jobs` 按每个任务负责的输出份额折算。此时 `lag_ms` 也包含最终归并等待。见[带环商图实验](../../../../docs/safe-update-rings/README.md)与[代价模型实验](../../../../docs/safe-update-cost/README.md)。
 
 ### 其他更新模式
 

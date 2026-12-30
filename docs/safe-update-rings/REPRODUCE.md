@@ -32,6 +32,8 @@ release="$scratch/b50089c/bench"
 build="$scratch/b50089c/cpu"
 bash "$study/single.sh" "$root" "$scratch"
 bash "$study/uncapped.sh" "$root" "$scratch"
+bash "$study/single.sh" "$root" "$scratch" coarse
+bash "$study/single.sh" "$root" "$scratch" tail
 cmake --build "$build" --target safe_update_invariants -j8
 sha256sum "$before" "$release" "$build/bin/csm" "$scratch/single"
 ```
@@ -60,6 +62,15 @@ python3 "$study/profiles.py" "$WORK" "$release" "$scratch/control"
 python3 "$study/summarize.py" "$out" --raw "$scratch/control" --control
 python3 "$study/paired.py" "$out" --raw "$scratch/paired" \
     --run "$WORK" "$before" "$scratch/single" "$release"
+python3 "$study/recheck.py" "$out" --raw "$scratch/rechecked" \
+    --run "$WORK" "$before" "$release"
+python3 "$study/granularity.py" "$out" --raw "$scratch/caps" \
+    --run "$WORK" "$release" "$scratch/coarse"
+python3 "$study/recheck.py" "$out" --diagnostic --raw "$scratch/tail-trials" \
+    --run "$WORK" "$before" "$release"
+python3 "$study/paired.py" "$out" --quotients --raw "$scratch/wider" \
+    --run "$WORK" "$before" "$scratch/single" "$release"
+python3 "$study/tail.py" "$out" --raw "$scratch/factors" --inputs "$WORK" "$scratch/tail"
 OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1 python3 "$study/oracle.py" \
     "$WORK" "$out/trials.csv" "$out/static.csv" --workers 6 --all
 python3 "$study/uncapped.py" "$WORK" "$scratch/uncapped" "$out/trials.csv" "$out"
@@ -75,10 +86,15 @@ python3 "$study/tables.py" "$out"
 ```bash
 study="$PWD/docs/safe-update-rings"
 out=$(mktemp -d)
-cp "$study"/{trials,paired-trials,profile-trials,trace,static,uncapped}.csv "$out/"
+cp "$study"/{trials,paired-trials,profile-trials,trace,static,uncapped,recheck,granularity-trials,tail-check,quotient-control-trials,tail-factors}.csv "$out/"
 python3 -B "$study/summarize.py" "$out"
 python3 -B "$study/summarize.py" "$out" --control
 python3 -B "$study/paired.py" "$out"
+python3 -B "$study/paired.py" "$out" --quotients
+python3 -B "$study/recheck.py" "$out"
+python3 -B "$study/recheck.py" "$out" --diagnostic
+python3 -B "$study/granularity.py" "$out"
+python3 -B "$study/tail.py" "$out"
 python3 -B "$study/tables.py" "$out"
 for f in "$out"/*; do cmp "$f" "$study/$(basename "$f")"; done
 ```

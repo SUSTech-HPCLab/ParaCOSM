@@ -57,8 +57,7 @@ def variants(k):
     return ("ref" if k[0] == "LJ" else "single", "work")
 
 
-def run(study, data, before, single, release, raw):
-    files = choose(study)
+def run(files, data, before, single, release, raw):
     configs = {}
     for name, exe in zip(("ref", "single", "work"), (before, single, release)):
         (raw / name).mkdir(exist_ok=True, parents=True)
@@ -88,8 +87,7 @@ def export(raw, out):
     write(out, rows, FIELDS)
 
 
-def summarize(study, rows, dest):
-    files = choose(study)
+def summarize(files, study, rows, output_path):
     expected = {(k, a, t, v, rep) for k in files
                 for a, t, v, rep in product(engines(k), TEAMS, variants(k), ("0", "1", "2"))}
     prior = {key(r): signature(r) for r in study if r["status"] == "OK"}
@@ -125,7 +123,7 @@ def summarize(study, rows, dest):
                 x, y = center(before), center(after)
                 rec.update({field + "_a": x, field + "_b": y, field + "_ratio": ratio(x, y) if x and y else ""})
             output.append(rec)
-    write(dest / "paired.csv", output)
+    write(output_path, output)
     print("paired trials", len(rows), "files", len(files), "all six complete",
           sum(bool(r["ms_ratio"]) for r in output), "of", len(output))
 
@@ -135,12 +133,20 @@ if __name__ == "__main__":
     parser.add_argument("dest", type=Path)
     parser.add_argument("--raw", type=Path)
     parser.add_argument("--run", nargs=4, type=Path, metavar=("DATA", "REF", "SINGLE", "WORK"))
+    parser.add_argument("--quotients", action="store_true", help="all internally sliced quotient controls")
     args = parser.parse_args()
     study = read(args.dest / "trials.csv")
-    path = args.dest / "paired-trials.csv"
+    if args.quotients:
+        from granularity import select
+        files = list(select(study))
+        name = "quotient-control"
+    else:
+        files = choose(study)
+        name = "paired"
+    path = args.dest / (name + "-trials.csv")
     if args.run:
         assert args.raw
-        run(study, *args.run, args.raw)
+        run(files, *args.run, args.raw)
     if args.raw:
         export(args.raw, path)
-    summarize(study, read(path), args.dest)
+    summarize(files, study, read(path), args.dest / (name + ".csv"))
