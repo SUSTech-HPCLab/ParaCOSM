@@ -36,11 +36,11 @@ def trial(args, row, trace, exe, layout):
         query,
         "32",
         "0",
-        "90",
+        str(args.seconds),
         "safe_parallel",
         "sb",
     ]
-    result = subprocess.run(cmd, env=env, capture_output=True, text=True, timeout=180)
+    result = subprocess.run(cmd, env=env, capture_output=True, text=True, timeout=args.seconds + 90)
     if result.returncode == -14 and "READY " in result.stdout:
         return "TIMEOUT"
     assert result.returncode == 0 and "DONE " in result.stdout, result.stderr[-400:]
@@ -61,6 +61,9 @@ def main():
     for field in ("data", "before", "after", "folder"):
         parser.add_argument(field, type=Path)
     parser.add_argument("--cycles", action="store_true")
+    parser.add_argument(
+        "--seconds", type=int, default=90, help="retry timed-out traces at a higher limit"
+    )
     args = parser.parse_args()
     if args.cycles:
         from rings import selection
@@ -73,7 +76,7 @@ def main():
             for k in sorted(picked, key=lambda k: -costs[k]):
                 if picked[k] != "unicyclic":
                     continue
-                if k in previous:
+                if k in previous and "TIMEOUT" not in previous[k].values():
                     r = previous[k]
                 else:
                     r = {f: catalog[k][f] for f in ("ds", "size", "rank", "q")}
@@ -101,7 +104,7 @@ def main():
         for k in sorted(auto.keys() - old - proved):
             row = auto[k]
             record = {field: row[field] for field in columns[:4]}
-            if k in previous:
+            if k in previous and "TIMEOUT" not in previous[k].values():
                 record = previous[k]
                 assert record["q"] == row["q"]
             else:

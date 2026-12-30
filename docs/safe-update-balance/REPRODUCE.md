@@ -59,22 +59,25 @@ python3 "$study/run.py" "$WORK" "$old" "$new" "$scratch/trials"
 python3 "$study/results.py" "$out" --export "$scratch/trials"
 python3 "$study/chart.py" "$out"
 python3 "$study/prefixes.py" "$WORK" "$new" "$out/prefixes.csv"
+python3 "$study/check_static.py"
 python3 "$study/exact.py" "$WORK" LS "$out/trials.csv" "$out/exact.csv"
 python3 "$study/confirm.py" "$WORK" "$old" "$new" "$out"
 python3 "$study/prefixes.py" "$WORK" "$cycle" "$out/cycle-prefixes.csv"
 cmp "$out/prefixes.csv" "$out/cycle-prefixes.csv"
 python3 "$study/ablation.py" "$out" --data "$WORK" --runs "$scratch/ablation" --exe "$forced"
 python3 "$study/confirm.py" "$WORK" "$old" "$cycle" "$out" --cycles
+python3 "$study/confirm.py" "$WORK" "$old" "$cycle" "$out" --cycles --seconds 420
 python3 "$study/rings.py" "$out" --data "$WORK" --runs "$scratch/rings" \
     --before "$old" --first "$new" --cycle "$cycle"
 python3 "$study/repeats.py" "$out" --data "$WORK" --runs "$scratch/repeats" --before "$old" --after "$new"
+python3 "$study/boundary.py" "$out" --data "$WORK" --runs "$scratch/boundary" --before "$old" --cycle "$cycle"
 ```
 
 可在原有输入和可执行文件不变时重复第一条测量命令，已完成的 JSON 会按元数据核对后复用。用 `results.py "$out" --export "$scratch/trials" --partial` 检查在途结果，仅汇总八个配置均已返回的文件。最终验收必须去掉 `--partial`。
 
-[prefixes.py](prefixes.py) 对每格一个文件检查前 4,096 条物理更新，开启图校验和计数跟踪。[exact.py](exact.py) 另读 LSBench 基础图和完整更新流，用静态匹配数之差独立检查启用交集统计或发生进位的输入。小候选域以外的角色按兼容签名分组，使用 Python 任意精度整数做子集计数，超出支持范围的结构记录原因。仅累计进位可恢复，若单条更新触顶则不能推出精确总数。
+[prefixes.py](prefixes.py) 对每格一个文件检查前 4,096 条物理更新，开启图校验和计数跟踪。[exact.py](exact.py) 另读 LSBench 基础图和完整更新流，用静态匹配数之差独立检查启用交集统计或发生进位的输入。小候选域以外的角色按兼容签名分组，使用 Python 任意精度整数做子集计数，超出支持范围的结构记录原因。如果覆盖外仍有多条边，[森林计数器](static_forest.py)尝试固定一个小候选域的角色，要求剩余部分为森林，潜在单射冲突必须限于互不相交的兄弟对。按子树向上求和，遇到兄弟对则减去两者选到同一顶点的贡献。只有证明不会损失精度时才使用定长整数和 NumPy 加权分桶。用 [check_static.py](check_static.py) 对这个后备方法支持的小图枚举核对。仅累计进位可恢复，若单条更新触顶则不能推出精确总数。
 
-[confirm.py](confirm.py) 检查主测中新完成、基线没有任何结果且静态核对没有覆盖的简单输入。加入 `--cycles` 时对单环复测组另做完整轨迹比较。两次都用 32 线程 SymBi，四个插槽各 8 个预留物理核，90 秒增量上限。按相同输入比较每次相关写入后的累计计数文件摘要、进位、变更数和最终图规模。只用于校验。空目录开始可以重算全部跟踪，继续原实验前应确保输入和构建不变。
+[confirm.py](confirm.py) 检查主测中新完成、基线没有任何结果且静态核对没有覆盖的简单输入。加入 `--cycles` 时对单环复测组另做完整轨迹比较。两次都用 32 线程 SymBi，四个插槽各 8 个预留物理核，90 秒增量上限。单环两版均超时的记录单独用 420 秒上限重跑。按相同输入比较每次相关写入后的累计计数文件摘要、进位、变更数和最终图规模。只用于校验。空目录开始可以重算全部跟踪，继续原实验前应确保输入和构建不变。
 
 [ablation.py](ablation.py) 使用两组预留核。16 和 32 线程分别跨两个和四个插槽，每个插槽 8 个物理核。选择 LSBench 中 rank 小于 55、主测 auto 的四个配置都完成的活跃简单查询，每个规模按 rank 最多取前六个，再包括该范围内所有选择位图的输入。每组轮换执行 auto、skip、bits、byte，三轮都完成才计算中位数。编译补丁仅用于这个对照，常规构建的 `byte` 与 `bits` 仍保留原搜索路径。
 
@@ -89,18 +92,21 @@ python3 "$study/repeats.py" "$out" --data "$WORK" --runs "$scratch/repeats" --be
 * `summary.csv` 与 `stages.csv` 按同算法下两版本和两线程数都完成的文件比较。`summary.csv` 的时间是总和，`stages.csv` 是每个文件平均值。`scaling.csv` 另列每个版本独立的线程配对。`size=0` 表示合并规模。`active` 为简单连通且至少一次相关写入，`evaluation` 是其中 rank 10–99，`pilot` 是 rank 0–9。`normalized` 是解析器归并重复边的输入，`inactive` 是无相关写入的简单连通输入。
 * `repeats.py` 复测上轮回退，并为每个数据集和算法选择主实验中绝对耗时增加最多的 32 线程版本回退和扩展回退。只选耗时增加的文件，重叠项去重。每个配置三轮全部完成才给中位数。GraphFlow 只复测上轮记录。补测单列，不改变主实验。
 
+* [boundary.py](boundary.py) 从 LiveJournal 主测和单环补测里，按查询和算法挑选至少一次完成又至少一次超时的输入。单环补测只考虑旧版与第二版。延长至 30 秒，对比旧版和第二版 16、32 线程各一次。若主测旧版 32 线程完成而第一版超时，则两种构建的 32 线程各做三次，取中位数。复测保持同一插槽对，未必与主测的插槽对相同。复测数据不计入主表。
+
 ## 仅复算已发布表格
 
 ```bash
 scratch=$(mktemp -d)
 study=docs/safe-update-balance
-cp "$study"/{trials,repeats,rings,ablation}.csv "$scratch/"
+cp "$study"/{trials,repeats,rings,ablation,boundary}.csv "$scratch/"
 python3 -B "$study/results.py" "$scratch"
 python3 -B "$study/repeats.py" "$scratch"
 python3 -B "$study/chart.py" "$scratch"
 python3 -B "$study/rings.py" "$scratch"
 python3 -B "$study/ablation.py" "$scratch"
-for file in summary.csv stages.csv scaling.csv transitions.csv counter.csv pairs.csv medians.csv speedups.svg ring-summary.csv ablation-medians.csv; do
+python3 -B "$study/boundary.py" "$scratch"
+for file in summary.csv stages.csv scaling.csv transitions.csv counter.csv pairs.csv medians.csv speedups.svg ring-summary.csv ablation-medians.csv boundary-pairs.csv; do
     cmp "$scratch/$file" "$study/$file"
 done
 ```

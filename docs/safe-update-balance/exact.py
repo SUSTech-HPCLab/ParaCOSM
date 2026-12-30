@@ -13,6 +13,7 @@ import math
 from pathlib import Path
 import numpy as np
 from results import catalog, key, read, write
+from static_forest import Unsupported, forest_count
 
 
 def graph(path, wanted):
@@ -91,10 +92,6 @@ def class_count(signature, weights, width):
     return dp[-1]
 
 
-class Unsupported(Exception):
-    pass
-
-
 def count(n, edges, q):
     domains = {}
     for a, adj in q.items():
@@ -124,7 +121,7 @@ def count(n, edges, q):
     weighted = None
     if inside:
         if len(inside) > 1:
-            raise Unsupported("residual edges")
+            return forest_count(edges, q, domains)
         for leaf in inside[0]:
             if len(q[leaf]) == 1 and not any(
                 (domains[a] & domains[leaf]).any() for a in q if a != leaf
