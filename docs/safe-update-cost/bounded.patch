@@ -1,0 +1,53 @@
+--- a/ParaCOSM/CSM/core/inter_executor/safe_updates.cpp
++++ b/ParaCOSM/CSM/core/inter_executor/safe_updates.cpp
+@@ -61,5 +61,5 @@
+         const char* setting = std::getenv("PCSM_SAFE_DCS");
+         const std::string_view columns = setting ? setting : "byte";
+-        const bool modeled = columns == "cost";
++        const bool modeled = columns == "cost" || columns == "bounded";
+         const bool adaptive = modeled || columns == "auto";
+         auto selected = selectUpdates(data_graph_, data_graph_.neighbors_, engine, rows, types,
+@@ -105,4 +105,5 @@
+             plan.cost = SearchCost(query, rows, delta, plan.plans, selected.size(), threads,
+                                    policy.factored, policy.skew);
++        plan.cost.bounded = columns == "bounded";
+         if (modeled ? plan.cost.priority : policy.skew && !policy.factored)
+             plan.priority = prioritize(rows, delta, layout, selected.size(), threads);
+--- a/ParaCOSM/CSM/core/inter_executor/safe_update/cost.hpp
++++ b/ParaCOSM/CSM/core/inter_executor/safe_update/cost.hpp
+@@ -9,4 +9,5 @@
+ // update, and no estimate can be used as a test of edge visibility.
+ struct SearchCost {
++    bool bounded = false;
+     uint64_t visits = 0, build = 0, avoid = 0, peak = 0;
+     size_t mean = 0, handoff = 0;
+--- a/ParaCOSM/CSM/core/inter_executor/safe_update/probe.hpp
++++ b/ParaCOSM/CSM/core/inter_executor/safe_update/probe.hpp
+@@ -301,5 +301,26 @@
+                 continue;
+             }
+-            trial.alternating(run);
++            if (model && model->bounded && trial.choice.load(std::memory_order_relaxed) < 0) {
++                // Charge retries to the speculative order, without permanently
++                // disabling it after a single expensive prefix.
++                trial.alternating([&](bool other) {
++                    if (!other)
++                        return run(false);
++                    const size_t saved = total, started = work;
++                    allowance = started + 65536;
++                    run(true);
++                    const bool retry = work > allowance;
++                    allowance = SIZE_MAX;
++                    if (retry) {
++                        validSlots = 0;
++                        total = saved;
++                        work = started;
++                        trial.fallback.fetch_add(1, std::memory_order_relaxed);
++                        run(false);
++                    }
++                });
++            } else {
++                trial.alternating(run);
++            }
+         }
+         return total;

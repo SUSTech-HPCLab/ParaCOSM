@@ -46,7 +46,11 @@ The default candidate layout is `byte`. Prefix the command with
 Use `PCSM_SAFE_DCS=auto` for [runtime selection](../../docs/safe-update-balance/README.md)
 between packed columns and skipping optional columns. This also enables adaptive
 scheduling and replay summaries in the shared search code.
-Keep `--report-initial 0` when measuring incremental matching alone.
+With `PCSM_SAFE_DCS=cost`, the [runtime model](../../docs/safe-update-cost/MODEL.md)
+estimates candidate visits for both column construction and subtree splitting.
+It also enables bounded local joins and incremental counts on eligible typed patterns.
+See the [comparison with auto](../../docs/safe-update-cost/README.md) for coverage,
+scaling and counting limits. Keep `--report-initial 0` when measuring incremental matching alone.
 
 Directory runs use the same matcher factory and isolate queries with fork.
 The six CSV columns are directory, query, matches, mode, incremental ms and

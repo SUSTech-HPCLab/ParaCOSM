@@ -33,7 +33,9 @@ def choose(groups):
                 buckets[k[0], a, category].append((impact, k))
     chosen = defaultdict(list)
     for (_, a, reason), values in sorted(buckets.items()):
-        chosen[max(values)[1], a].append(reason)
+        cases = sorted({k for _, k in values}) if reason == "lost" else [max(values)[1]]
+        for k in cases:
+            chosen[k, a].append(reason)
     return chosen
 
 

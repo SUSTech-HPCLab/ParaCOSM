@@ -73,3 +73,9 @@ safe_update    = 456.49 sec*proc (33 tests)
 Total Test time (real) = 456.53 sec
 
 PASS 1000 adaptive prefix checks
+
+Additional run after adding the 64/65-candidate window boundary cases
+    Start 19: safe_update.cost
+1/1 Test #19: safe_update.cost .................   Passed   10.34 sec
+
+100% tests passed, 0 tests failed out of 1

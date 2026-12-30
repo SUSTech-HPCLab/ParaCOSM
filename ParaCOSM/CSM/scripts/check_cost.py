@@ -5,6 +5,7 @@ from itertools import combinations
 import os
 from pathlib import Path
 import random
+import re
 import subprocess
 import sys
 from tempfile import TemporaryDirectory
@@ -93,12 +94,13 @@ def graph(labels, edges):
     )
 
 
-def check(exe, root, data, kernel, cap, threads):
+def check(exe, root, data, kernel, cap, threads, expected=None, uses_window=None):
     colors, labels, pattern, base, changes = data
     (root / "d").write_text(graph(colors, base))
     (root / "q").write_text(graph(labels, pattern))
     (root / "u").write_text(graph([], changes))
-    expected = list(oracle(data, cap))
+    if expected is None:
+        expected = list(oracle(data, cap))
     trace = root / "trace"
     for algo in ("parallel_turboflux", "parallel_symbi"):
         trace.unlink(missing_ok=True)
@@ -110,6 +112,8 @@ def check(exe, root, data, kernel, cap, threads):
             env=env, text=True, timeout=30,
         )
         assert kernel in log, log
+        if uses_window is not None:
+            assert (int(re.search(r"\bjoins=(\d+)", log)[1]) > 0) == uses_window, log
         got = trace.read_text().splitlines()
         assert len(got) == len(expected), (len(got), len(expected), log)
         for a, b in zip(got, expected):
@@ -117,8 +121,23 @@ def check(exe, root, data, kernel, cap, threads):
     print("PASS", kernel, threads, cap)
 
 
+def window_boundary(exe, root, width):
+    # Complete six-partite graph except for the edge between two singleton
+    # parts. That insertion adds width**4 matches. A 65th candidate must
+    # discard the local window and let DFS compute the entire answer.
+    labels = list(range(6))
+    colors = [0, 1] + [i for i in labels[2:] for _ in range(width)]
+    pattern = [(i, j, 0) for i, j in combinations(labels, 2)]
+    base = [(i, j, 0) for i, j in combinations(range(len(colors)), 2)
+            if colors[i] != colors[j] and j > 1]
+    data = colors, labels, pattern, base, [(0, 1, 0)]
+    check(exe, root, data, "dense=1", 2**32 - 1, 16, [f"0 {width**4} 0"], width <= 64)
+
+
 if __name__ == "__main__":
     with TemporaryDirectory() as tmp:
+        for width in (64, 65):
+            window_boundary(sys.argv[1], Path(tmp), width)
         for seed, cap, team in [(27, 7, 16), (83, 2**32 - 1, 32)]:
             for tree in (True, False):
                 check(sys.argv[1], Path(tmp), typed(tree, seed),

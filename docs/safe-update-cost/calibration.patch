@@ -1,0 +1,32 @@
+--- a/ParaCOSM/CSM/core/inter_executor/safe_updates.cpp
++++ b/ParaCOSM/CSM/core/inter_executor/safe_updates.cpp
+@@ -61,5 +61,5 @@
+         const char* setting = std::getenv("PCSM_SAFE_DCS");
+         const std::string_view columns = setting ? setting : "byte";
+-        const bool modeled = columns == "cost";
++        const bool modeled = columns == "cost" || columns == "paired";
+         const bool adaptive = modeled || columns == "auto";
+         auto selected = selectUpdates(data_graph_, data_graph_.neighbors_, engine, rows, types,
+@@ -105,4 +105,5 @@
+             plan.cost = SearchCost(query, rows, delta, plan.plans, selected.size(), threads,
+                                    policy.factored, policy.skew);
++        plan.cost.paired = columns == "paired";
+         if (modeled ? plan.cost.priority : policy.skew && !policy.factored)
+             plan.priority = prioritize(rows, delta, layout, selected.size(), threads);
+--- a/ParaCOSM/CSM/core/inter_executor/safe_update/cost.hpp
++++ b/ParaCOSM/CSM/core/inter_executor/safe_update/cost.hpp
+@@ -9,4 +9,5 @@
+ // update, and no estimate can be used as a test of edge visibility.
+ struct SearchCost {
++    bool paired = false;
+     uint64_t visits = 0, build = 0, avoid = 0, peak = 0;
+     size_t mean = 0, handoff = 0;
+--- a/ParaCOSM/CSM/core/inter_executor/safe_update/probe.hpp
++++ b/ParaCOSM/CSM/core/inter_executor/safe_update/probe.hpp
+@@ -282,5 +282,5 @@
+             // after a single high-fanout prefix. The cost policy samples
+             // whole updates in alternation, including on packed columns.
+-            if (support && !model) {
++            if (support && (!model || model->paired)) {
+                 const auto started = work;
+                 trial.paired(total, cap, [&](bool other, bool warmup) {

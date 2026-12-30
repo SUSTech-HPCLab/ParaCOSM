@@ -15,7 +15,11 @@ from results import (  # noqa: E402
     ENGINES, FIELDS, TEAMS, active, answer, catalog, eligible, key, read, validate, write,
 )
 
-COLUMNS = FIELDS + "visits peak build avoid handoff dense joins bindings terms alternate".split()
+# The historical helpers prepend their directories. Keep the current study
+# first for local modules with shared names, including repeat and verify.
+sys.path.insert(0, str(HERE))
+
+COLUMNS = FIELDS + "visits peak build avoid handoff dense joins bindings terms alternate fallbacks".split()
 LAYOUTS = ("auto", "cost")
 CONFIGS = set(product(ENGINES, LAYOUTS, TEAMS))
 METRICS = ("ms", "init", "search", "write", "span_ms", "tail", "wall", "lag_ms", "dcs_ms")
@@ -174,6 +178,30 @@ def summarize(groups, dest):
     write(dest / "coverage.csv", coverage)
 
 
+def scaling(groups, dest):
+    """Include newly completed files when measuring scaling within the new version."""
+    output = []
+    for ds in sorted({k[0] for k in groups}):
+        for a in ENGINES:
+            cells = [g for k, g in groups.items() if k[0] == ds and sample(k) == "evaluation"
+                     and all(ok(g[a, "cost", t]) for t in TEAMS)]
+            kernels = sorted({g[a, "cost", "32"]["kernel"] for g in cells})
+            for kernel in ("all", *kernels):
+                cases = [g for g in cells if kernel in ("all", g[a, "cost", "32"]["kernel"])]
+                entry = dict(ds=ds, algorithm=a, kernel32=kernel, files=len(cases))
+                entry["faster32"] = sum(float(g[a, "cost", "32"]["ms"]) < float(g[a, "cost", "16"]["ms"])
+                                        for g in cases)
+                for t in TEAMS:
+                    runs = [g[a, "cost", t] for g in cases]
+                    entry["under" + t] = sum(int(r["active"]) < int(t) for r in runs)
+                    for metric in ("ms", "search", "init", "write"):
+                        entry[metric + t] = round(sum(float(r[metric]) for r in runs), 6)
+                for metric in ("ms", "search"):
+                    entry[metric + "_scale"] = speed(entry[metric + "16"], entry[metric + "32"])
+                output.append(entry)
+    write(dest / "scaling.csv", output)
+
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("folder", type=Path, nargs="?", default=HERE)
@@ -187,3 +215,4 @@ if __name__ == "__main__":
     if groups:
         detail(groups, args.folder)
         summarize(groups, args.folder)
+        scaling(groups, args.folder)

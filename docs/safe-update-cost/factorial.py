@@ -80,6 +80,26 @@ def check(rows, groups, reps, dest):
                         row[v + "_" + metric] = median(float(r[metric]) for r in group) if all(map(ok, group)) else ""
                 summary.append(row)
     write(dest / "factorial-summary.csv", summary)
+    # Same engine, input and team across all treatments. A single timeout
+    # drops the whole cell from the corresponding time comparison.
+    impact = []
+    strata = {
+        "all": lambda r: True,
+        "index-changed": lambda r: r["old"] != r["new"],
+        "split": lambda r: r["reason"] in ("split", "both"),
+    }
+    for t in TEAMS:
+        for stratum, include in strata.items():
+            candidates = [r for r in summary if r["threads"] == t and include(r)]
+            complete = [r for r in candidates if all(r[v + "_ms"] != "" for v in TREATMENTS)]
+            for v in TREATMENTS:
+                row = dict(threads=t, stratum=stratum, cells=len(candidates), complete=len(complete), mode=v)
+                for m in ("ms", "search", "dcs_ms", "splits", "lag_ms"):
+                    row[m] = round(sum(r[v + "_" + m] for r in complete), 6)
+                ref = sum(r["cost_ms"] for r in complete)
+                row["relative_to_cost"] = round(row["ms"] / ref, 6) if ref else ""
+                impact.append(row)
+    write(dest / "factorial-impact.csv", impact)
 
 
 def main():
