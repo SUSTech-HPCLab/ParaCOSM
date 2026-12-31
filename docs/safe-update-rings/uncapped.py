@@ -13,11 +13,11 @@ from summarize import write
 MAX = (1 << 64) - 1
 
 
-def run(data, exe, results, dest):
+def run(data, exe, results, dest, extra_traces=()):
     study = {key(r): r for r in read(results) if r["variant"] == "work" and r["status"] == "OK"}
     rows = []
     for ref in read(dest / "static.csv"):
-        if not int(ref["at_cap"]):
+        if not int(ref["at_cap"]) and key(ref) not in extra_traces:
             continue
         k = key(ref)
         r = study[k]
