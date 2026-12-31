@@ -24,6 +24,7 @@ struct Probe {
     // Soft local work limit for the alternative during calibration and use.
     // An aborted tally is discarded before crediting this anchor.
     size_t allowance = SIZE_MAX;
+    bool shareWinner = false;
     ReadRows rows;
     const std::vector<Plan> &plans;
     const size_t cap;
@@ -282,6 +283,8 @@ struct Probe {
             // orders of magnitude more fanout, even on the same anchor.
             if (support || model) {
                 const auto started = work;
+                const size_t sampleBudget = model ?
+                    std::clamp<size_t>(model->handoff * 128, 1u << 19, 1u << 21) : 0;
                 auto measure = [&](bool other, size_t budget) {
                     // Reset plan-local caches on every retry. All probes see
                     // exactly the same immutable prefix until we return.
@@ -290,13 +293,17 @@ struct Probe {
                     validSlots = 0;
                     work = started;
                     allowance = started + std::min(budget, SIZE_MAX - started);
+                    // Training never borrows. For a later traversal,
+                    // accept the current order once idle peers take work.
+                    shareWinner = model && budget > sampleBudget;
                     run(other);
+                    shareWinner = false;
+                    const bool complete = allowance == SIZE_MAX;
                     allowance = SIZE_MAX;
-                    return work - started;
+                    return complete ? std::min(budget, work - started) : work - started;
                 };
                 if (model) {
-                    const size_t budget = std::clamp<size_t>(model->handoff * 128, 1u << 19, 1u << 21);
-                    trial.budgeted(total, cap, budget, measure);
+                    trial.budgeted(total, cap, sampleBudget, measure);
                 } else {
                     trial.paired(total, cap, [&](bool other, bool warmup) {
                         const size_t budget = warmup && other ? 65536 : SIZE_MAX;

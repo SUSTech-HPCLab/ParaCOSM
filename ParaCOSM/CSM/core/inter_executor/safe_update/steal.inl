@@ -44,6 +44,9 @@ inline bool Probe::donate(std::span<const Step> plan, size_t d, Required pivot,
                       : std::clamp<size_t>(512 / cost, 1, 8);
     if (!job.grain)
         return false;
+    // The owner will join all borrowers before returning. Finish
+    // this traversal exactly instead of retrying shared branches.
+    allowance = SIZE_MAX;
     p.offer = &job;
     p.available.store(false, std::memory_order_relaxed);
     ++p.splits;

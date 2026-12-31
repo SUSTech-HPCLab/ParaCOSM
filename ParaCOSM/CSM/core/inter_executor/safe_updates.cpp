@@ -153,7 +153,7 @@ void InterExecutor::SafeUpdates(size_t& edges, size_t& changed, size_t& positive
         uint64_t projectedVisits = 0;
         if (modeled && projection.width && !rows.runs && !rows.edge_labels && !policy.factored &&
             query.NumVertices() <= Quotient::limit && query.NumEdges() + 1 == query.NumVertices() &&
-            selected.size() >= 8192 && rows.vertices <= (1u << 23)) {
+            selected.size() >= 8192 && rows.vertices <= (1u << 23) && Quotient::projectable(query)) {
             const auto start = Clock::now();
             projectedVisits = plan.projectedWork(rows, delta, support.roles.get(), selected.size(), threads);
             // Amortize the candidate scan and private state restore.

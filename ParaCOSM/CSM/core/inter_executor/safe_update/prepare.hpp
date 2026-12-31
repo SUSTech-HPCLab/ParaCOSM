@@ -170,8 +170,14 @@ struct PreparedQuery {
         intersections = std::make_unique<Intersections>();
         intersections->collect(rows, *rows.runs, threads);
         if (modeled && n >= 8192 && n <= (1u << 22) && cost.peak > 2 && cost.visits < 2 * (rows.vertices + n) &&
-            std::popcount(rows.runs->all) <= int(Quotient::limit))
-            cost.visits = std::max<uint64_t>(cost.visits, sampleTail(rows, delta, n));
+            std::popcount(rows.runs->all) <= int(Quotient::limit)) {
+            // A clipped late expansion can overstate a rare hub.
+            // Require enough work for a full cache line per scanned
+            // row plus the cost of building and restoring columns.
+            const auto estimate = sampleTail(rows, delta, n);
+            if (estimate >= 64 * (rows.vertices + n))
+                cost.visits = estimate;
+        }
         // An empty separator is one binding. A costly typed forest
         // or cyclic join can still benefit without a rare role.
         if (modeled && (intersections->small || cost.visits >= 2 * (rows.vertices + n))) {
