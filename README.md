@@ -56,6 +56,7 @@ with TurboFlux or SymBi. Both default to `byte`.
 The [NewSP and CaLiG Safe Update adapters](docs/safe-update-rings/README.md)
 default to `cost`. They use neighborhood cover and local injectivity filters,
 respectively. All four share the same prefix executor and typed quotient joins.
+With `cost`, all four also support [budgeted order trials and adaptive forest partitions](docs/safe-update-budget/README.md).
 The [Safe Update guide](ParaCOSM/CSM/core/inter_executor/README.md) describes
 the ordered OpenMP and Taskflow modes, the parallel engine and their input limits.
 

@@ -1,0 +1,3 @@
+ds,size,rank,q,algorithm,threads,ref_ok,ref_under6s,ref_ms,ref_search,ref_init,ref_lag_ms,ref_splits,ref_fallbacks,work_ok,work_under6s,work_ms,work_search,work_init,work_lag_ms,work_splits,work_fallbacks
+LJ,10,2,Q_52,sb,32,5,5,5685.09912,5600.220257,70.393415,518.906342,849.0,0.0,5,5,5813.35719,5728.486012,70.496614,622.706204,1039.0,39.0
+LJ,10,2,Q_52,tf,32,5,5,5566.114094,5480.495104,70.462829,465.33088,818.0,0.0,5,5,5618.834352,5525.511818,69.831975,559.118169,952.0,36.0

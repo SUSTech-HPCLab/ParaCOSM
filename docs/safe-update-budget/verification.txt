@@ -1,0 +1,69 @@
+Release validation
+g++-12 (Ubuntu 12.4.0-2ubuntu1~24.04.2) 12.4.0
+cmake version 3.28.3
+Safe Update CTest
+ 1/42 Test  #1: safe_update.invariants ................   Passed    0.01 sec
+ 2/42 Test  #2: safe_update.batch_labels ..............   Passed    1.94 sec
+ 3/42 Test  #3: safe_update.safe_parallel .............   Passed   11.49 sec
+ 4/42 Test  #4: safe_update.safe_updates ..............   Passed   20.08 sec
+ 5/42 Test  #5: safe_update.safe_init .................   Passed    8.45 sec
+ 6/42 Test  #6: safe_update.partitions ................   Passed    7.25 sec
+ 7/42 Test  #7: safe_update.parallel_write ............   Passed    7.77 sec
+ 8/42 Test  #8: safe_update.replay ....................   Passed    9.53 sec
+ 9/42 Test  #9: safe_update.adaptive ..................   Passed   18.99 sec
+10/42 Test #10: safe_update.projection ................   Passed   39.01 sec
+11/42 Test #11: safe_update.factors ...................   Passed    7.02 sec
+12/42 Test #12: safe_update.leaf_runs .................   Passed   28.63 sec
+13/42 Test #13: safe_update.locality ..................   Passed    3.31 sec
+14/42 Test #14: safe_update.multicycle ................   Passed   10.68 sec
+15/42 Test #15: safe_update.suffix ....................   Passed    4.34 sec
+16/42 Test #16: safe_update.split .....................   Passed    5.25 sec
+17/42 Test #17: safe_update.recursive .................   Passed    2.65 sec
+18/42 Test #18: safe_update.auto_dcs ..................   Passed    7.38 sec
+19/42 Test #19: safe_update.cost ......................   Passed   15.18 sec
+20/42 Test #20: safe_update.quotient ..................   Passed   23.11 sec
+21/42 Test #21: safe_update.replay_indexes ............   Passed   25.38 sec
+22/42 Test #22: safe_update.leaf_index ................   Passed    3.29 sec
+23/42 Test #23: safe_update.recursive_numa ............   Passed    1.89 sec
+24/42 Test #24: safe_update.taskflow_insertions .......   Passed   24.41 sec
+25/42 Test #25: safe_update.batch_modes ...............   Passed    4.72 sec
+26/42 Test #26: safe_update.incremental_counts ........   Passed   60.22 sec
+27/42 Test #27: safe_update.parallel_turboflux ........   Passed   10.58 sec
+28/42 Test #28: safe_update.parallel_turboflux_bits ...   Passed   11.54 sec
+29/42 Test #29: safe_update.parallel_turboflux_auto ...   Passed   11.24 sec
+30/42 Test #30: safe_update.parallel_turboflux_cost ...   Passed   10.96 sec
+31/42 Test #31: safe_update.parallel_symbi ............   Passed   11.22 sec
+32/42 Test #32: safe_update.parallel_symbi_bits .......   Passed   10.20 sec
+33/42 Test #33: safe_update.parallel_symbi_auto .......   Passed   10.25 sec
+34/42 Test #34: safe_update.parallel_symbi_cost .......   Passed   10.58 sec
+35/42 Test #35: safe_update.parallel_newsp ............   Passed   11.03 sec
+36/42 Test #36: safe_update.parallel_newsp_bits .......   Passed   10.89 sec
+37/42 Test #37: safe_update.parallel_newsp_auto .......   Passed   10.84 sec
+38/42 Test #38: safe_update.parallel_newsp_cost .......   Passed   11.27 sec
+39/42 Test #39: safe_update.parallel_calig ............   Passed   11.36 sec
+40/42 Test #40: safe_update.parallel_calig_bits .......   Passed   11.34 sec
+41/42 Test #41: safe_update.parallel_calig_auto .......   Passed   11.16 sec
+42/42 Test #42: safe_update.parallel_calig_cost .......   Passed   11.00 sec
+100% tests passed, 0 tests failed out of 42
+Total Test time (real) = 527.47 sec
+check_auto_dcs.py, cost then bits
+PASS 1000 adaptive prefix checks
+PASS 1000 adaptive prefix checks
+ASan + UBSan on safe_updates.cpp (-O1 -g1), leak detection disabled
+16 threads, TurboFlux, 480 s alarm. Diagnostic inputs listed as dataset-size-rank.
+file LS-9-24
+DONE ms=2609.561522 edges=2288154 changed=550960 pos=94009843830642 neg=0 final=18604628 rss_kb=2359192
+file LS-10-26
+DONE ms=2666.555072 edges=2288154 changed=285278 pos=1990413712203724 neg=0 final=18826722 rss_kb=2858052
+file LS-7-24
+DONE ms=3789.762876 edges=2288154 changed=411047 pos=15803180067267 neg=0 final=18815678 rss_kb=2584464
+file LJ-10-2
+DONE ms=100047.680392 edges=4285124 changed=37607 pos=32803875946183 neg=0 final=38651516 rss_kb=2722972
+file LJ-10-13
+DONE ms=4037.910772 edges=4285124 changed=37794 pos=12942475268038 neg=0 final=38651370 rss_kb=2722976
+file LJ-10-25
+DONE ms=1448.175859 edges=4285124 changed=30721 pos=671369587683022 neg=0 final=38641921 rss_kb=2722964
+file LS-9-69
+DONE ms=3890.572554 edges=2288154 changed=163361 pos=28451838514328 neg=0 final=18404622 rss_kb=2480024
+prefix_check.py 4096 updates
+PASS 160

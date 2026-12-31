@@ -6,6 +6,7 @@
 
 | 研究问题 | 报告 | 复现 |
 | --- | --- | --- |
+| 自适应森林分区和搜索预算能否缓解长尾 | [四图 16 和 32 线程测试](safe-update-budget/README.md) | [实验步骤](safe-update-budget/REPRODUCE.md) |
 | LSBench 带环商图、分区并行和 NewSP、CaLiG 的表现 | [四种 Safe Update 算法](safe-update-rings/README.md) | [复现实验](safe-update-rings/REPRODUCE.md) |
 | 怎样统一估算 DCS 和搜索拆分的代价 | [运行时代价模型与搜索分解](safe-update-cost/README.md) | [实验步骤](safe-update-cost/REPRODUCE.md) |
 | 何时值得构建 DCS，怎样缩短搜索尾部 | [运行时选择与负载均衡](safe-update-balance/README.md) | [实验步骤](safe-update-balance/REPRODUCE.md) |
