@@ -98,6 +98,13 @@ def static_count(q, allowed, edges, core_join=None):
     small = {a: np.flatnonzero(d) for a, d in allowed.items() if d.sum() <= 16}
     if any(not len(d) for d in small.values()):
         return 0
+    # With a general residual join we can also eliminate the whole
+    # pattern. Keep rare roles free if a binding would be too large,
+    # adjacent to another fixed role or sharing its domain with a free role.
+    if core_join and (prod(map(len, small.values())) > 64 or len(small) == len(q)
+                      or any(set(q[a]) & small.keys() for a in small)
+                      or any(allowed[b][d].any() for d in small.values() for b in set(q) - small.keys())):
+        small = {}
     free = set(q) - small.keys()
     assert (small or core_join) and free and prod(map(len, small.values())) <= 64
     assert all(not (set(q[a]) & small.keys()) for a in small)

@@ -32,7 +32,7 @@ void markFolded(Tree &tree, const EdgeRuns &types) const {
     tree.folded = folded;
 }
 
-bool foldTriangle(Tree &tree, const Rows &rows, const Delta &delta) const {
+bool foldTriangle(Tree &tree, const View &rows, const Delta &delta) const {
     const auto anchor = tree.anchor, folded = tree.folded;
     auto column = [&](uint i) -> const Column & { return columns[tree.nodes[i].column]; };
     // Evaluate the two immutable hanging trees by gathering from

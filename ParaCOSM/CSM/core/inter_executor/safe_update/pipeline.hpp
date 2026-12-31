@@ -204,7 +204,7 @@ struct Pipeline {
                 throw std::logic_error("search kernels disagree on a sampled prefix");
             alternate += trials[i].choice.load() == 1;
             trained += trials[i].choice.load() >= 0;
-            if ((support.roles && !plan.cost.handoff) || delta.runs)
+            if (support.roles || plan.cost.handoff || delta.runs)
                 pairedSamples += trials[i].done.load();
             fallbacks += trials[i].fallback.load();
         }

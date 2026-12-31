@@ -6,7 +6,7 @@ import random
 import sys
 from tempfile import TemporaryDirectory
 
-from check_cost import check, typed
+from check_cost import check, oracle, typed
 
 
 def cyclic(width, seed, chord=False):
@@ -84,8 +84,59 @@ def unbound():
             [e for e in edits if e[2] != 1])
 
 
+def attachment(dynamic):
+    # A triangle with a two-edge arm. Every change at the centre of
+    # the arm would otherwise scan a row with over 6000 entries.
+    pattern = [(0, 1, 1), (0, 2, 2), (1, 2, 3), (2, 3, 4), (3, 4, 4)]
+    base, changes = [], []
+    for i in range(24):
+        a, b, c = 3*i, 3*i+1, 3*i+2
+        base.extend([(a, c, 2), (b, c, 3), (c, 100+i, 4), (100+i, 200+i, 4)])
+        (changes if dynamic and i < 3 else base).append((a, b, 1))
+    base.extend((100, x, 4) for x in range(1000, 7000))
+    changes.extend([(100, 401, 4), (101, 402, 4), (5, 100, 4), (100, 5, 4)])
+    changes.extend((700+i//170, 800+i%170, 4) for i in range(17000))
+    random.Random(81).shuffle(changes)
+    return [0] * 7000, [0] * 5, pattern, base, changes
+
+
+def labelled_tree():
+    # Identifying the two occurrences of label zero creates a triangle.
+    # More than 16 data labels activates label projection.
+    pattern = [(i, i+1, 0) for i in range(5)]
+    labels = [0, 1, 2, 0, 3, 4]
+    colors = list(range(24)) + [23] * 946
+    base, changes = [], []
+    for i in range(12):
+        a = 30+i*6
+        colors[a:a+6] = labels
+        base.extend([(a+1, a+2, 0), (a, a+1, 0), (a+3, a+4, 0),
+                     (a+4, a+5, 0), (a, a+2, 0)])
+        changes.extend([(a+2, a+3, 0), (a+1, a+3, 0), (a, a+4, 0)])
+    # Only labels occurring in the query can produce selected updates.
+    colors[700:800], colors[800:] = [3]*100, [4]*170
+    colors.extend(labels[:4])
+    base.extend([(970, 971, 0), (971, 972, 0), (972, 973, 0)])
+    base.extend((973, x, 0) for x in range(700, 800))
+    changes.extend((700+i//170, 800+i%170, 0) for i in range(17000))
+    random.Random(42).shuffle(changes)
+    return colors, labels, pattern, base, changes
+
+
 if __name__ == "__main__":
     with TemporaryDirectory() as tmp:
+        for dynamic in (False, True):
+            check(sys.argv[1], Path(tmp), attachment(dynamic), "lifted=1" if dynamic else "rerooted=1",
+                  2**32 - 1, 16)
+        labelled = labelled_tree()
+        # The direct oracle starts at vertices below 700. In the
+        # disjoint component every new edge completes exactly one path.
+        expected, extra = [], 0
+        for line in oracle(labelled, 17):
+            i, running, _ = map(int, line.split())
+            extra += labelled[-1][i][0] >= 700
+            expected.append(f"{i} {running + extra} 0")
+        check(sys.argv[1], Path(tmp), labelled, "label_pairs=1", 17, 32, expected)
         for direct in (False, True):
             colors, labels, _, base, updates = cyclic(5, 3)
             # Three two-edge paths with overlapping internal domains.

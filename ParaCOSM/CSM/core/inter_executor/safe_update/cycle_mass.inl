@@ -10,7 +10,7 @@ void visible(uint x, uint i, uint j, Emit emit) const {
     for (uint y : rows.neighbors(x, slot))
         if (valid(j, y))
             emit(y);
-    for (uint p = head[x]; p != Delta::none; p = delta.links[p].next) {
+    for (uint p = headAt(x); p != Delta::none; p = delta.links[p].next) {
         const auto &e = delta.links[p];
         if (e.edge == rows.runs->edge[slot] && valid(j, e.to))
             emit(e.to);
@@ -21,6 +21,16 @@ void visible(uint x, uint i, uint j, Emit emit) const {
 // endpoints. Joining a new path with all the other current masses
 // accounts for the cross term exactly once, even for a repeated edge.
 std::array<std::vector<Wide>, 2> subtotal;
+// Changes to the rest of the cycle contribute a per-vertex factor.
+// During restore, accumulate it before the first postorder pass through
+// the attachment. Afterwards send only its increment up the tree.
+void addMarginal(uint x, Wide diff) {
+    const uint i = tree.anchor, k = key(i, x);
+    marginal[k] += diff;
+    if (ready)
+        propagate(i, x, diff * product(i, k, limit, true));
+}
+
 void addPath(uint side, uint x, uint y, Wide change) {
     const uint id = tree.pairs->lookup(x, y);
     if (id == CyclePairs::absent)
@@ -35,6 +45,13 @@ void addPath(uint side, uint x, uint y, Wide change) {
             if (k != side)
                 diff *= bucket[k];
     if (diff) {
+        if (tree.lifted()) {
+            if (tree.anchor == tree.path[0])
+                addMarginal(x, diff * weight(tree.path[1], y));
+            else
+                addMarginal(y, diff * weight(tree.path[0], x));
+            return;
+        }
         Wide left = weight(tree.path[0], x), right = weight(tree.path[1], y);
         cycleSum += diff * left * right;
         for (uint end = 0; end < 2; ++end) {
@@ -101,6 +118,10 @@ void cycleChange(uint i, uint v, Wide change) {
         if (!diff)
             continue;
         const uint y = pairs.vertex(j, end ^ 1);
+        if (tree.lifted()) {
+            addMarginal(y, diff);
+            continue;
+        }
         if (cache == CyclePairs::absent)
             cycleSum += diff * weight(other, y);
         if (pairs.cached[end ^ 1]) {
@@ -124,7 +145,7 @@ void initializeCycle() {
         for (uint id = 0; id < core.tuples.size(); ++id) {
             const auto &path = core.tuples[id];
             for (auto e : core.edges)
-                if (!Core::present(rows, delta, head.get(), path[e.left], path[e.right], e.slot))
+                if (!Core::present(rows, delta, initialHead(path[e.left]), path[e.left], path[e.right], e.slot))
                     ++pending[id];
             if (!pending[id])
                 cycleSum += tupleWeight(id);

@@ -81,7 +81,8 @@ struct PreparedQuery {
         indexed = grouped && routes.empty();
         if (indexed) {
             prepareDispatch(rows);
-            prepareAlternatives(query, rows);
+            if (!rows.masks)
+                prepareAlternatives(query, rows);
         }
         if (rows.runs && types.vl != 1)
             markTypedRequirements(types);
@@ -95,10 +96,82 @@ struct PreparedQuery {
         return routes.empty() ? "dfs" : "cycle";
     }
 
+    // A few complete or clipped tree expansions distinguish plans
+    // dominated by a late Cartesian product from cheap anchored scans.
+    // Use the union solely to estimate work. Do not publish any tally.
+    uint64_t projectedWork(const Rows &rows, const Delta &delta, const uint *support,
+                           size_t n, size_t threads) const {
+        const size_t samples = std::min<size_t>(n, 128);
+        constexpr size_t limit = 32768;
+        uint64_t sum = 0;
+#pragma omp parallel num_threads(std::min<size_t>(threads, 8)) reduction(+ : sum)
+        {
+            Probe scout(rows, plans, SIZE_MAX, routes, delta, delta.scratch.get());
+            scout.head.slots = nullptr;
+            scout.support = support;
+            scout.allowance = limit;
+#pragma omp for schedule(dynamic, 4)
+            for (size_t s = 0; s < samples; ++s) {
+                const auto *edge = delta.links.get() + 2 * (s * n / samples);
+                uint x = edge[1].to, y = edge[0].to;
+                scout.work = scout.total = 0;
+                for (auto [i, flip] : dispatch[rows.labels[x] * 16 + rows.labels[y]]) {
+                    scout.path[0] = flip ? y : x;
+                    scout.path[1] = flip ? x : y;
+                    if (support && (!(support[scout.path[0]] & plans[i][0].role) ||
+                                    !(support[scout.path[1]] & plans[i][1].role)))
+                        continue;
+                    scout.validSlots = 0;
+                    scout.extend(plans[i], 2);
+                    if (scout.work > limit)
+                        break;
+                }
+                sum += std::min(scout.work, limit);
+                scout.resetHubs();
+            }
+        }
+        return sum * n / samples;
+    }
+
+    // When the first two levels are very narrow, a late hub can still
+    // dominate. Spend at most 128 short ordered walks on the union
+    // graph. This estimates build payoff only: discard every count.
+    size_t sampleTail(const Rows &rows, const Delta &delta, size_t n) const {
+        const auto &types = *rows.runs;
+        constexpr uint budget = 2048;
+        Probe scout(rows, plans, SIZE_MAX, routes, delta, delta.scratch.get());
+        scout.head.slots = nullptr; // scratch is vertex-indexed even on sparse streams
+        size_t spent = 0, samples = 0, walks = 0;
+        for (size_t j = 0; j < n && walks < 128; j += (n + 127) / 128) {
+            ++samples;
+            const auto *link = delta.links.get() + 2 * j;
+            for (size_t i = 0; i < types.anchors.size() && walks < 128; ++i) {
+                auto [a, b] = types.anchors[i];
+                if (types.edge[types.roles[a].slot[b]] != link->edge || types.compiled[i].empty())
+                    continue;
+                for (uint d = 0; d < 2 && walks < 128; ++d) {
+                    uint x = link[d].to, y = link[d ^ 1].to;
+                    if (!(rows.masks[x] & (1u << a)) || !(rows.masks[y] & (1u << b)))
+                        continue;
+                    ++walks;
+                    scout.path[a] = x;
+                    scout.path[b] = y;
+                    scout.total = 0;
+                    uint left = budget;
+                    spent += scout.ordered(types.compiled[i].data(), left) ? budget - left : budget;
+                }
+            }
+        }
+        return spent * n / samples;
+    }
+
     void prepareTyped(const Rows &rows, const Delta &delta, size_t n, size_t band, size_t threads,
                       bool modeled) {
         intersections = std::make_unique<Intersections>();
         intersections->collect(rows, *rows.runs, threads);
+        if (modeled && n >= 8192 && n <= (1u << 22) && cost.peak > 2 && cost.visits < 2 * (rows.vertices + n) &&
+            std::popcount(rows.runs->all) <= int(Quotient::limit))
+            cost.visits = std::max<uint64_t>(cost.visits, sampleTail(rows, delta, n));
         // An empty separator is one binding. A costly typed forest
         // or cyclic join can still benefit without a rare role.
         if (modeled && (intersections->small || cost.visits >= 2 * (rows.vertices + n))) {
@@ -121,6 +194,7 @@ struct PreparedQuery {
     // Each endpoint and each prefix exclusion uses that order's indices.
     void prepareRings(const Graph &q, const Rows &rows) {
         auto suffixes = [&](const std::vector<Plan> &input, std::vector<Tail> &output) {
+            output.clear();
             for (const auto &steps : input) {
                 std::vector<uint> order;
                 for (const auto &s : steps)
@@ -133,26 +207,30 @@ struct PreparedQuery {
     }
 
 private:
+    static void markRequirements(Plan &steps) {
+        // The anchor itself has not been published. Exclude it from
+        // the required labels for both orders.
+        for (size_t j = 2; j < steps.size(); ++j) {
+            if (steps[j].label >= 16)
+                continue;
+            for (auto req : steps[j].back) {
+                if (steps[req.parent].label < 16) {
+                    auto &need = steps[j].need;
+                    const auto bit = 1u << steps[req.parent].label;
+                    need |= bit | ((need & bit) << 16);
+                }
+                auto &mask = steps[req.parent].need;
+                uint32_t bit = 1u << steps[j].label;
+                mask |= bit | ((mask & bit) << 16);
+            }
+        }
+    }
+
     void prepareDispatch(const Rows &rows) {
-        // Only unlabelled edges use this index. Include both orientations,
-        // even if the endpoint labels coincide. The anchor itself has not
-        // been published, so it is excluded from the required labels.
+        // Include both orientations even if endpoint labels coincide.
         for (uint i = 0; i < plans.size(); ++i) {
             prepareSuffixes(plans[i], !rows.masks, rows.vertices <= (1u << 21));
-            for (size_t j = 2; j < plans[i].size(); ++j) {
-                if (plans[i][j].label >= 16)
-                    continue;
-                for (auto req : plans[i][j].back) {
-                    if (plans[i][req.parent].label < 16) {
-                        auto &need = plans[i][j].need;
-                        const auto bit = 1u << plans[i][req.parent].label;
-                        need |= bit | ((need & bit) << 16);
-                    }
-                    auto &mask = plans[i][req.parent].need;
-                    uint32_t bit = 1u << plans[i][j].label;
-                    mask |= bit | ((mask & bit) << 16);
-                }
-            }
+            markRequirements(plans[i]);
             auto a = plans[i][0].label, b = plans[i][1].label;
             if (a < 16 && b < 16) {
                 dispatch[16 * a + b].push_back({i, false});
@@ -161,8 +239,9 @@ private:
         }
     }
 
+public:
     void prepareAlternatives(const Graph &query, const Rows &rows) {
-        if (rows.masks || query.NumVertices() < 6 || query.NumVertices() > 12)
+        if (query.NumVertices() < 6 || query.NumVertices() > 12)
             return;
         auto other = orders;
         for (auto &order : other)
@@ -176,11 +255,16 @@ private:
                     continue;
                 }
                 orderLeaves(alternatives[i], query, other[i]);
-                prepareSuffixes(alternatives[i], true, rows.vertices <= (1u << 21));
+                prepareSuffixes(alternatives[i], !rows.masks, rows.vertices <= (1u << 21));
+                if (rows.masks)
+                    markRequirements(alternatives[i]);
             }
+            if (!tails.empty())
+                prepareRings(query, rows);
         }
     }
 
+private:
     void markTypedRequirements(const EdgeRuns &types) {
         // Necessary per-vertex requirements. Include the anchor because
         // typed masks summarize the base plus the entire insertion stream.

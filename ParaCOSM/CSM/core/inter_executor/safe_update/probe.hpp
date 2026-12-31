@@ -21,7 +21,7 @@ struct Probe {
     bool joinWindow(std::span<const Step> plan, size_t d);
     const SearchCost *model = nullptr;
     size_t work = 0;
-    // Soft local work limit for the alternative during calibration.
+    // Soft local work limit for the alternative during calibration and use.
     // An aborted tally is discarded before crediting this anchor.
     size_t allowance = SIZE_MAX;
     ReadRows rows;
@@ -278,26 +278,31 @@ struct Probe {
                 extend(other ? alternative[index] : plans[index], 2);
             };
             auto &trial = trials[index];
-            // Paired calibration can abandon a productive alternative
-            // after a single high-fanout prefix. The cost policy samples
-            // whole updates in alternation, including on packed columns.
-            if (support && !model) {
+            // Compare the same prefix. A different insertion may have
+            // orders of magnitude more fanout, even on the same anchor.
+            if (support || model) {
                 const auto started = work;
-                trial.paired(total, cap, [&](bool other, bool warmup) {
-                    // A depth has a different meaning under each order.
-                    // Invalidate the per-plan memo table on every
-                    // entry, including a retry after a partial traversal.
-                    work = started;
+                auto measure = [&](bool other, size_t budget) {
+                    // Reset plan-local caches on every retry. All probes see
+                    // exactly the same immutable prefix until we return.
+                    // Helpers join before return. Their partial matches
+                    // are part of the same private tally, not published.
                     validSlots = 0;
-                    // The alternative may visit an enormous intermediate
-                    // product. Limit speculative exploration during training.
-                    if (warmup && other)
-                        allowance = started + 65536;
+                    work = started;
+                    allowance = started + std::min(budget, SIZE_MAX - started);
                     run(other);
-                    const bool complete = work <= allowance;
                     allowance = SIZE_MAX;
-                    return complete;
-                });
+                    return work - started;
+                };
+                if (model) {
+                    const size_t budget = std::clamp<size_t>(model->handoff * 128, 1u << 19, 1u << 21);
+                    trial.budgeted(total, cap, budget, measure);
+                } else {
+                    trial.paired(total, cap, [&](bool other, bool warmup) {
+                        const size_t budget = warmup && other ? 65536 : SIZE_MAX;
+                        return measure(other, budget) <= budget;
+                    });
+                }
                 continue;
             }
             trial.alternating(run);

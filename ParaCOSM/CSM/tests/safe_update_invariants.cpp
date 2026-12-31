@@ -76,6 +76,71 @@ void testTrials() {
     });
     require(trial.mismatch, "disagreeing kernels went undetected");
 
+    // A previously selected order can encounter a much wider suffix.
+    // Its incomplete tally must not leak into the retry or the next call.
+    Trial selected;
+    selected.choice = 1;
+    total = 13;
+    for (int repeat = 0; repeat < 2; ++repeat) {
+        const size_t saved = total;
+        selected.paired(total, 100, [&](bool other, bool warmup) {
+            require(!warmup && total == saved, "late retry lost the saved tally");
+            total += other ? 25 : 7;
+            return !other;
+        });
+        require(total == saved + 7 && selected.fallback == 1 && selected.choice == 0,
+                "late retry did not disable the over-budget order");
+    }
+
+    // Cover both sample orders, one or both orders running out of
+    // budget, and a successful result exactly at the count cap.
+    for (unsigned first : {0u, 1u})
+        for (unsigned rejected = 0; rejected < 4; ++rejected)
+            for (size_t limit : {18u, 100u}) {
+                Trial t;
+                t.issued = first;
+                total = 11;
+                unsigned calls = 0;
+                t.budgeted(total, limit, 128, [&](bool side, size_t budget) -> size_t {
+                    require(total == 11, "failed trial polluted retry");
+                    ++calls;
+                    if (budget != SIZE_MAX && (rejected & (1u << side))) {
+                        total = limit;
+                        return budget + 1;
+                    }
+                    total += 7;
+                    return 42;
+                });
+                require(total == 18 && !t.mismatch && calls == 2 + (rejected == 3),
+                        "paired trial did not count exactly once");
+            }
+    Trial adaptive;
+    total = 0;
+    for (uint i = 0; i < Trial::pairs; ++i)
+        adaptive.budgeted(total, 500, 64, [&](bool side, size_t) {
+            ++total;
+            return side ? 4u : 16u;
+        });
+    require(adaptive.choice == 1 && total == Trial::pairs, "wrong work winner");
+    adaptive.budgeted(total, 500, 64, [&](bool side, size_t budget) {
+        require(total == Trial::pairs, "late retry inherited speculative tally");
+        total += side ? 60 : 4;
+        return side ? budget + 1 : size_t{3};
+    });
+    require(total == Trial::pairs + 4 && adaptive.choice == 0 && adaptive.fallback == 1,
+            "late budget did not reverse decision");
+    adaptive.budgeted(total, 500, 64, [&](bool, size_t budget) {
+        total += budget == SIZE_MAX ? 1 : 9;
+        return budget == SIZE_MAX ? size_t{2000} : budget + 1;
+    });
+    require(total == Trial::pairs + 5 && adaptive.fallback == 2, "failed exact retry");
+    Trial disagree;
+    disagree.budgeted(total, 500, 64, [&](bool side, size_t) {
+        total += side ? 1 : 2;
+        return 6u;
+    });
+    require(disagree.mismatch, "paired work disagreement went undetected");
+
     Trial alternating;
     unsigned visits[2]{};
     for (unsigned j = 0; j < Trial::samples; ++j)

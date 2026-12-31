@@ -350,7 +350,7 @@ inline void Probe::scan(std::span<const Step> plan, size_t d, Required pivot,
             // helper is waiting. Keep small residuals on the owner.
             const size_t spent = work - start;
             if (spent >= (level ? 256u : 512u) &&
-                pool && pool->available.load(std::memory_order_relaxed) &&
+                allowance == SIZE_MAX && pool && pool->available.load(std::memory_order_relaxed) &&
                 donate(plan, d, pivot, candidates, spent, width - candidates.size())) {
                 if (total >= cap)
                     return;

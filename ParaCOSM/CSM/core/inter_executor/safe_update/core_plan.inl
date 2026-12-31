@@ -42,8 +42,7 @@ bool orientCycle(Tree &tree, const uint *adjacent) const {
     // A book of triangles or a complete two-by-k bipartite
     // core also factorizes given the two common endpoints. A
     // direct closing edge contributes one additional factor.
-    if (std::popcount(core) > 6)
-        return false;
+
     size_t best = SIZE_MAX;
     for (uint i = 0; i < tree.size; ++i) {
         if (!(core & (1u << i)))
@@ -85,7 +84,7 @@ bool orientCycle(Tree &tree, const uint *adjacent) const {
 // the final graph. Traversal during matching still uses the exact
 // prefix. Bound preprocessing even on highly skewed data.
 template<class Emit>
-bool possiblePairs(const Tree &tree, const Rows &rows, const Delta &delta,
+bool possiblePairs(const Tree &tree, const View &rows, const Delta &delta,
                    uint pivot, Emit emit) const {
     uint a = tree.path[0], b = tree.path[1];
     size_t budget = 1u << 25;
@@ -123,7 +122,7 @@ bool possiblePairs(const Tree &tree, const Rows &rows, const Delta &delta,
 
 // Estimate path volume on evenly spaced pivots. Only the choice
 // of build side and the fallback decision use this estimate.
-size_t pathVolume(const Tree &tree, uint pivot, const Rows &rows, const Delta &delta) const {
+size_t pathVolume(const Tree &tree, uint pivot, const View &rows, const Delta &delta) const {
     const auto &vertices = columns[tree.nodes[pivot].column].vertices;
     size_t total = 0, count = 0;
     uint left = tree.edge(pivot, tree.path[0]), right = tree.edge(pivot, tree.path[1]);
@@ -135,15 +134,16 @@ size_t pathVolume(const Tree &tree, uint pivot, const Rows &rows, const Delta &d
             continue;
         size_t a = rows.neighbors(v, left).size(), b = rows.neighbors(v, right).size();
         for (uint p = delta.scratch[v]; p != Delta::none; p = delta.links[p].next) {
-            a += delta.links[p].edge == rows.runs->edge[left];
-            b += delta.links[p].edge == rows.runs->edge[right];
+            uint slot = rows.slot(v, delta.links[p].to, delta.links[p].edge);
+            a += slot == left;
+            b += slot == right;
         }
         total += a * b;
     }
     return count ? total * vertices.size() / count : 0;
 }
 
-bool buildPairs(Tree &tree, const Rows &rows, const Delta &delta) const {
+bool buildPairs(Tree &tree, const View &rows, const Delta &delta) const {
     if (tree.folded)
         return foldTriangle(tree, rows, delta);
     tree.pairs = std::make_shared<CyclePairs>();
@@ -206,7 +206,7 @@ bool buildPairs(Tree &tree, const Rows &rows, const Delta &delta) const {
     }
     for (uint end = 0; end < 2; ++end) {
         uint i = tree.path[end];
-        if (tree.changing(i)) {
+        if (tree.changing(i) && !tree.lifted()) {
             const auto &c = columns[tree.nodes[i].column];
             const uint j = tree.path[end ^ 1];
             // Changes arriving through a subtree can fan out again
@@ -232,7 +232,7 @@ bool buildPairs(Tree &tree, const Rows &rows, const Delta &delta) const {
 // Different equality partitions can have an identical cycle and
 // differ only outside it. Role masks determine the edge slots and
 // column ids. Reuse immutable support, never private prefix weights.
-bool prepareCores(const Rows &rows, const Delta &delta, size_t n, size_t threads) {
+bool prepareCores(const View &rows, const Delta &delta, size_t n, size_t threads) {
     std::map<std::vector<uint>, size_t> first;
     std::vector<size_t> source(terms.size());
     std::vector<size_t> unique;
@@ -242,7 +242,8 @@ bool prepareCores(const Rows &rows, const Delta &delta, size_t n, size_t threads
         if (!term.core)
             continue;
         if (term.path[0] != limit) {
-            markFolded(term, *rows.runs);
+            if (term.anchor == limit)
+                markFolded(term, *rows.runs);
             std::vector<uint> key;
             if (term.folded) {
                 key = {1, term.nodes[term.anchor].roles};
@@ -250,25 +251,41 @@ bool prepareCores(const Rows &rows, const Delta &delta, size_t n, size_t threads
                     key.push_back(term.nodes[std::countr_zero(m)].roles);
                 std::sort(key.begin() + 2, key.end());
             } else {
-                key = {0, term.open, term.ways, term.changing(term.path[0]), term.changing(term.path[1])};
+                key = {0, term.open, term.ways, term.changing(term.path[0]), term.changing(term.path[1]),
+                       term.lifted() ? term.nodes[term.anchor].roles : 0};
                 for (uint p : term.path)
                     key.push_back(p == limit ? 0 : term.nodes[p].roles);
+            }
+            source[i] = first.emplace(std::move(key), i).first->second;
+        } else {
+            // Tuple paths and their incidence lists are indexed by node
+            // number. Preserve positions and every index requirement.
+            std::vector<uint> key{2, term.core};
+            for (uint m = term.core; m; m &= m - 1) {
+                uint j = std::countr_zero(m);
+                key.push_back(term.nodes[j].roles);
+                key.push_back(term.changing(j));
             }
             source[i] = first.emplace(std::move(key), i).first->second;
         }
         if (source[i] == i)
             unique.push_back(i);
     }
-    // Bound speculative tuple enumeration. Without a small
-    // separator its expected payoff is lower, especially for short streams.
-    size_t budget = fixed ? 1u << 24 : std::clamp<size_t>(n, 1u << 18, 1u << 22);
+    // Bound the combined tuple arena and visits across distinct cores.
+    size_t lists = 0;
+    for (size_t i : unique)
+        lists += terms[i].path[0] == limit;
+    const size_t capacity = std::min(Core::maxTuples, (size_t{1} << 24) / std::max<size_t>(1, lists));
+    const size_t budget = std::min({size_t{1} << 26, std::max(n * 128, size_t{1} << 22),
+                                    (size_t{1} << 29) / std::max<size_t>(1, lists)});
     bool failed = false;
-#pragma omp parallel for num_threads(std::min<size_t>(threads, 8)) schedule(dynamic) reduction(|| : failed)
+    const auto buildThreads = std::min<size_t>(threads, lists ? 16 : 8);
+#pragma omp parallel for num_threads(buildThreads) schedule(dynamic) reduction(|| : failed)
     for (size_t j = 0; j < unique.size(); ++j) {
         auto &term = terms[unique[j]];
         if (term.path[0] == limit) {
             term.sparse = std::make_shared<Core>();
-            if (!term.sparse->build(term, columns, rows, delta, budget))
+            if (!term.sparse->build(term, columns, rows, delta, budget, capacity))
                 failed = true;
         } else if (!buildPairs(term, rows, delta)) {
             failed = true;
@@ -279,6 +296,7 @@ bool prepareCores(const Rows &rows, const Delta &delta, size_t n, size_t threads
     for (size_t i = 0; i < terms.size(); ++i)
         if (source[i] != i) {
             ++shared;
+            terms[i].sparse = terms[source[i]].sparse;
             terms[i].pairs = terms[source[i]].pairs;
             terms[i].marginal = terms[source[i]].marginal;
         }

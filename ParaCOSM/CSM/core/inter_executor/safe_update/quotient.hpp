@@ -13,7 +13,9 @@ namespace paracosm::safe_update {
 // weighted cyclic core. If any nonzero term exceeds the limits, discard
 // the entire plan and use ordinary anchored search.
 struct Quotient : SmallBindings {
-    static constexpr uint limit = 10, maxTerms = 48;
+    static constexpr uint limit = 10, maxTerms = 256;
+#include "quotient_view.inl"
+
     struct Leaf {
         uint column, roles, slot;
         std::vector<uint> base;
@@ -29,13 +31,16 @@ struct Quotient : SmallBindings {
         Node nodes[limit];
         uint order[limit], size = 0, roots = 0;
         int sign = 1;
-        uint core = 0, adjacent[limit]{}, replay = 0;
+        uint core = 0, adjacent[limit]{}, replay = 0, live = 0;
         // Endpoints followed by path interiors. A triangle has one
         // interior and one direct edge (path[3] == limit).
         uint ways = 2;
-        uint path[7]{limit, limit, limit, limit, limit, limit, limit};
+        std::array<uint, limit + 1> path;
+        Tree() { path.fill(limit); }
         uint anchor = limit, folded = 0;
         bool open = false;
+        // An active cycle can feed its endpoint marginal into a tree.
+        bool lifted() const { return anchor != limit && !folded; }
         std::shared_ptr<const std::vector<Wide>> marginal;
         std::shared_ptr<CyclePairs> pairs;
         std::shared_ptr<Core> sparse;
@@ -52,6 +57,7 @@ struct Quotient : SmallBindings {
         std::vector<uint> vertices;
         std::unique_ptr<uint[]> id;
         uint maximum[17]{};
+        uint common = UINT32_MAX; // role bits present on every candidate
     };
     std::array<Column, 32> columns;
     std::vector<Tree> terms;
@@ -59,12 +65,13 @@ struct Quotient : SmallBindings {
         size_t task, slice, parts, cost;
     };
     std::vector<Job> schedule;
+    size_t merged = 0, rerooted = 0, lifted = 0;
     size_t workers = 0, partitions = 1, cycles = 0, cached = 0;
     size_t folded = 0, open = 0, sparse = 0, shared = 0;
 
     // Share one traversal of each row between all eligible roles. Stable
     // block offsets let the full team build even a single large column.
-    void buildColumns(const Rows &rows, const Delta &delta, uint free, size_t threads) {
+    void buildColumns(const View &rows, const Delta &delta, uint free, size_t threads) {
         constexpr size_t block = 4096;
         size_t blocks = (rows.vertices + block - 1) / block;
         using Histogram = std::array<uint, 32>;
@@ -72,6 +79,8 @@ struct Quotient : SmallBindings {
 #pragma omp parallel num_threads(threads)
         {
             uint largest[32][17]{};
+            std::array<uint, 32> common;
+            common.fill(UINT32_MAX);
 #pragma omp for schedule(static)
             for (size_t b = 0; b < blocks; ++b) {
                 auto &counts = offsets[b + 1];
@@ -82,12 +91,13 @@ struct Quotient : SmallBindings {
                         continue;
                     uint degree[17]{};
                     for (uint p = delta.scratch[v]; p != Delta::none; p = delta.links[p].next)
-                        ++degree[rows.runs->code(0, 0, delta.links[p].edge)];
+                        ++degree[rows.slot(v, delta.links[p].to, delta.links[p].edge)];
                     for (uint c = 1; c <= rows.runs->maxWidth; ++c)
                         degree[c] += rows.neighbors(v, c).size();
                     for (; mask; mask &= mask - 1) {
                         uint i = std::countr_zero(mask);
                         ++counts[i];
+                        common[i] &= rows.masks[v];
                         for (uint c = 1; c <= rows.runs->maxWidth; ++c)
                             largest[i][c] = std::max(largest[i][c], degree[c]);
                     }
@@ -98,6 +108,7 @@ struct Quotient : SmallBindings {
                 uint i = std::countr_zero(m);
                 for (uint c = 1; c <= rows.runs->maxWidth; ++c)
                     columns[i].maximum[c] = std::max(columns[i].maximum[c], largest[i][c]);
+                columns[i].common &= common[i];
             }
 #pragma omp for schedule(dynamic)
             for (int i = 0; i < 32; ++i) {
@@ -131,7 +142,7 @@ struct Quotient : SmallBindings {
     // A leaf without gates always sends a unit weight along its edges.
     // Gather its base message once, shared across terms, bindings and
     // slices. Tile by parent vertex so a single column can use the team.
-    void prepareLeaves(const Rows &rows, size_t threads) {
+    void prepareLeaves(const View &rows, size_t threads) {
         std::map<std::array<uint, 3>, uint> ids;
         std::vector<std::pair<uint, size_t>> tiles;
         constexpr size_t tile = 2048;
@@ -139,7 +150,7 @@ struct Quotient : SmallBindings {
         for (auto &tree : terms) {
             for (uint i = 0; i < tree.size; ++i) {
                 auto &node = tree.nodes[i];
-                if (node.parent == limit || tree.changing(i) || (tree.folded & (1u << i)))
+                if (node.parent == limit || i == tree.anchor || tree.changing(i) || (tree.folded & (1u << i)))
                     continue;
                 const uint col = tree.nodes[node.parent].column;
                 size_t size = columns[col].vertices.size();
@@ -171,12 +182,23 @@ struct Quotient : SmallBindings {
         }
     }
 
-    bool prepare(const Intersections &index, const Rows &rows, const Delta &delta, size_t n,
+#include "quotient_cost.inl"
+
+    bool prepare(const Intersections &index, const View &rows, const Delta &delta, size_t n,
                  size_t threads, uint64_t visits) {
-        if (n < 8192 || n > (1u << 22) || rows.vertices > (1u << 23) ||
-            !collect(index, *rows.runs, true) || visits < 2 * bindings.size() * (rows.vertices + n))
+        if (n < 8192 || n > (1u << 22) || rows.vertices > (1u << 23))
             return false;
         const auto &types = *rows.runs;
+        if (!collect(index, types, true)) {
+            // A large Cartesian product of fixed domains, or adjacency
+            // between fixed roles, can still admit an unbound quotient.
+            if (std::popcount(types.all) > int(limit))
+                return false;
+            fixed = 0;
+            bindings.assign(1, Binding{});
+        }
+        if (visits < 2 * bindings.size() * (rows.vertices + n))
+            return false;
         uint free = types.all ^ fixed;
         if (std::popcount(free) < 3)
             return false;
@@ -196,31 +218,22 @@ struct Quotient : SmallBindings {
         Classes classes(types, columns, free);
         if (!enumerate(types, tree, free, classes) || terms.empty())
             return false;
+        if (terms.size() > 1)
+            mergeEquivalent(free);
         // The final term (no identifications) bounds the number
         // of distinct matches. Arithmetic in the quotient is modulo
         // 2^128 and only the final, nonnegative delta is saturated.
-        const auto &full = terms.back();
-        Wide bound = bindings.size();
-        for (uint i = 0; i < full.size; ++i) {
-            const auto &node = full.nodes[i];
-            size_t choices = columns[node.column].vertices.size();
-            if (node.parent != limit)
-                choices = std::min<size_t>(choices, columns[full.nodes[node.parent].column].maximum[node.up]);
-            if ((full.core & (1u << i)) && full.path[0] != limit) {
-                // Use a spanning path through the core for the same bound.
-                uint x = full.path[0], y = full.path[1], z = full.path[2];
-                if (i != x) {
-                    uint p = i == y ? z : x;
-                    choices = std::min<size_t>(choices, columns[full.nodes[p].column].maximum[full.edge(i, p)]);
-                }
-            }
-            if (__builtin_mul_overflow(bound, Wide(choices), &bound))
-                return false;
-        }
+        if (!fits(terms.back()))
+            return false;
+        reduceBindings(index, types);
         for (const auto &term : terms)
             cycles += term.core != 0 && !term.open;
         if (std::any_of(terms.begin(), terms.end(), [](const Tree &t) { return t.core != 0; })) {
-            if (terms.size() * bindings.size() > 256)
+            if (projection && std::any_of(terms.begin(), terms.end(), [](const Tree &t) {
+                    return t.core && t.path[0] == limit;
+                }))
+                return false;
+            if (terms.size() * bindings.size() > 640)
                 return false;
             if (!prepareCores(rows, delta, n, threads))
                 return false;
@@ -232,6 +245,13 @@ struct Quotient : SmallBindings {
             workers = 1;
             return true;
         }
+        for (auto &term : terms) {
+            if (term.folded && term.nodes[term.anchor].parent != limit) {
+                term.core = 0; // the marginal is now an ordinary child weight
+                ++rerooted;
+            }
+            lifted += term.lifted();
+        }
         prepareLeaves(rows, threads);
         size_t memory = 0, work = 0;
         for (auto &term : terms) {
@@ -241,6 +261,8 @@ struct Quotient : SmallBindings {
             size_t bytes = term.pairs ? term.ways * sizeof(Wide) * term.pairs->keys.size() : 0;
             if (term.sparse)
                 bytes += term.sparse->tuples.size();
+            if (term.lifted())
+                bytes += sizeof(Wide) * columns[term.nodes[term.anchor].column].vertices.size();
             if (term.pairs) {
                 size_t hubs = term.pairs->cached[0] + term.pairs->cached[1];
                 cached += hubs;
@@ -264,34 +286,33 @@ struct Quotient : SmallBindings {
             }
             memory = std::max(memory, bytes);
         }
-        memory += rows.vertices * sizeof(uint) + n * sizeof(Wide);
+        memory += (delta.sparse ? 2 * n + 1 : rows.vertices) * sizeof(uint) + n * sizeof(Wide);
         const size_t tasks = terms.size() * bindings.size();
         const size_t capacity = std::min(threads, (size_t{2} << 30) / memory);
-        if (!capacity || (work + n * terms.size()) * bindings.size() >= 40000000 * std::min(tasks, capacity))
+        if (!capacity || (work + n * terms.size()) * bindings.size() >= 64000000 * std::min(tasks, capacity))
             return false;
         // Split within a binding when the team would be underfilled.
         // A large mutable child can dominate even a fully occupied wave:
         // give these terms extra slices, dispatching the longest first.
         const size_t bands = delta.seeds.size() + 1;
-        const size_t minimum = rows.vertices <= 65536 ? 8192 : 131072;
+        const size_t minimum = projection || rows.vertices <= 65536 ? 8192 : 131072;
+        std::vector<Estimate> estimates;
+        for (auto &tree : terms)
+            estimates.push_back(estimate(tree, rows, delta, n));
         for (size_t task = 0; task < tasks; ++task) {
             const auto &tree = terms[task % terms.size()];
-            size_t width = 1, base = 0;
-            for (uint i = 0; i < tree.size; ++i) {
-                const auto &node = tree.nodes[i];
-                const auto &col = columns[node.column];
-                base += col.vertices.size();
-                if (node.parent != limit && tree.changing(i))
-                    width = std::max<size_t>(width, col.maximum[node.up]);
-            }
+            const auto &prediction = estimates[task % terms.size()];
+            const size_t width = prediction.width;
             size_t target = capacity / tasks;
             if (width > 128 && tasks <= capacity * 2)
                 target = std::max(target, capacity / 8);
             if (target > 1 && width >= 16)
                 target = std::bit_ceil(target);
             size_t parts = std::clamp<size_t>(std::min(target, n / minimum), 1, bands);
+            if (!tree.core && parts > 1)
+                parts = prediction.slices(parts, n, std::min(capacity, tasks));
             partitions = std::max(partitions, parts);
-            const size_t cost = base + n / parts * width;
+            const size_t cost = prediction.restore + prediction.replay / parts;
             for (size_t s = 0; s < parts; ++s)
                 schedule.push_back({task, s, parts, cost});
         }
@@ -304,8 +325,9 @@ struct Quotient : SmallBindings {
 #include "quotient_state.inl"
 
     template<class Done>
-    size_t run(const Rows &rows, const Delta &delta, size_t n, size_t band, size_t cap,
+    size_t run(const Rows &input, const Delta &delta, size_t n, size_t band, size_t cap,
                std::atomic_bool &stop, size_t *counts, std::vector<size_t> &jobs, Done done) const {
+        const View rows(input, projection.get());
         if (terms.empty()) {
             std::fill_n(counts, n, 0);
             jobs[0] = n;
@@ -330,7 +352,7 @@ struct Quotient : SmallBindings {
                     continue;
                 const auto &tree = terms[task % terms.size()];
                 State state(*this, tree, rows, delta, bindings[task / terms.size()]);
-                state.initialize(part);
+                state.initialize(part, n);
                 Wide last = state.total();
                 for (size_t j = first; j < end && !stop; ++j) {
                     if (state.advance(j)) {

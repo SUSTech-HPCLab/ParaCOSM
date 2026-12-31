@@ -46,6 +46,78 @@ struct alignas(64) Trial {
     std::atomic<bool> mismatch{false};
     std::atomic<uint> fallback{0};
 
+    std::atomic<unsigned> backoff{0};
+
+    // Both orders can explode. Compare clipped work on the same
+    // insertion instead of permanently rejecting the second order on
+    // its first expensive sample. Run returns work, never a match count.
+    // Only a completed traversal may change the caller's tally.
+    template<class Run>
+    void budgeted(size_t &total, size_t cap, size_t budget, Run run) {
+        constexpr auto relaxed = std::memory_order_relaxed;
+        const size_t saved = total;
+        int pick = choice.load(relaxed);
+        if (pick < 0 && issued.load(relaxed) < pairs) {
+            const uint k = issued.fetch_add(1, relaxed);
+            if (k < pairs) {
+                bool have = false;
+                size_t answer = saved;
+                for (unsigned pass = 0; pass < 2; ++pass) {
+                    const unsigned side = (k ^ pass) & 1;
+                    total = saved;
+                    const size_t visited = run(side != 0, budget);
+                    sum[side].fetch_add(std::min(visited, budget), relaxed);
+                    if (visited <= budget) {
+                        if (have && answer != total)
+                            mismatch.store(true, relaxed);
+                        have = true;
+                        answer = total;
+                    }
+                }
+                const size_t a = sum[0].load(relaxed), b = sum[1].load(relaxed);
+                pick = b * 11 < a * 10;
+                if (done.fetch_add(1, std::memory_order_acq_rel) + 1 == pairs)
+                    choice.store(sum[1].load() * 11 < sum[0].load() * 10, relaxed);
+                if (have) {
+                    total = answer;
+                    return;
+                }
+                total = saved;
+                fallback.fetch_add(1, relaxed);
+                run(pick, SIZE_MAX);
+                return;
+            }
+        }
+        // The last samples may still be in flight. A very costly late
+        // prefix gets one bounded attempt with the opposite order.
+        if (pick < 0)
+            pick = sum[1].load(relaxed) < sum[0].load(relaxed);
+        // After two expensive orders on the same insertion, increase
+        // the next limit. Avoid repeatedly paying for three traversals
+        // on inherently heavy anchors. Only clear evidence can switch.
+        unsigned shift = backoff.load(relaxed);
+        const size_t limit = budget << (2 + shift);
+        if (run(pick, limit) <= limit)
+            return;
+        fallback.fetch_add(1, relaxed);
+        total = saved;
+        const size_t other = run(!pick, limit);
+        if (other <= limit) {
+            // A clear win can change the hint for later prefixes.
+            if (other < limit / 8 && total != cap) {
+                if (choice.compare_exchange_strong(pick, 1 - pick, relaxed))
+                    backoff.store(0, relaxed);
+            } else if (shift < 5) {
+                backoff.compare_exchange_strong(shift, shift + 1, relaxed);
+            }
+            return;
+        }
+        if (shift < 5)
+            backoff.compare_exchange_strong(shift, shift + 1, relaxed);
+        total = saved;
+        run(pick, SIZE_MAX);
+    }
+
     template<class Run>
     void paired(size_t &total, size_t cap, Run run) {
         constexpr auto relaxed = std::memory_order_relaxed;

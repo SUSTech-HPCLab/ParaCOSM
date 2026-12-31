@@ -63,6 +63,8 @@ void InterExecutor::SafeUpdates(size_t& edges, size_t& changed, size_t& positive
         const std::string_view columns = setting ? setting : (indexed && indexed->neighborhood() ? "cost" : "byte");
         const bool modeled = columns == "cost";
         const bool adaptive = modeled || columns == "auto";
+        if (modeled && plan.indexed && rows.masks && !rows.runs)
+            plan.prepareAlternatives(query, rows);
         auto selected = selectUpdates(data_graph_, data_graph_.neighbors_, engine, rows, types,
                                       projection.width != 0, threads);
         const bool compact = plan.indexed && !projection.width && rows.vertices <= (1u << 21);
@@ -148,6 +150,24 @@ void InterExecutor::SafeUpdates(size_t& edges, size_t& changed, size_t& positive
             }
             plan.trials.reset(new Trial[plan.orders.size()]);
         }
+        uint64_t projectedVisits = 0;
+        if (modeled && projection.width && !rows.runs && !rows.edge_labels && !policy.factored &&
+            query.NumVertices() <= Quotient::limit && query.NumEdges() + 1 == query.NumVertices() &&
+            selected.size() >= 8192 && rows.vertices <= (1u << 23)) {
+            const auto start = Clock::now();
+            projectedVisits = plan.projectedWork(rows, delta, support.roles.get(), selected.size(), threads);
+            // Amortize the candidate scan and private state restore.
+            // A cache line contains sixteen 32-bit candidate ids.
+            if (projectedVisits >= 16 * rows.vertices) {
+                auto candidate = std::make_unique<Quotient>();
+                candidate->projection = std::make_unique<Quotient::LabelPairs>(
+                    rows, query, support.roles.get(), threads);
+                if (candidate->prepare(Intersections{}, {rows, candidate->projection.get()}, delta,
+                                       selected.size(), threads, projectedVisits))
+                    plan.quotient = std::move(candidate);
+            }
+            auxMs += elapsedMs(start);
+        }
         if (modeled)
             std::cout << "Index visits=" << plan.cost.visits << " peak=" << plan.cost.peak
                       << " build=" << plan.cost.build << " avoid=" << plan.cost.avoid
@@ -155,6 +175,11 @@ void InterExecutor::SafeUpdates(size_t& edges, size_t& changed, size_t& positive
                       << (plan.separator ? plan.separator->bindings.size() :
                           plan.quotient ? plan.quotient->bindings.size() : 0)
                       << " terms=" << (plan.quotient ? plan.quotient->terms.size() : 0)
+                      << " merged_terms=" << (plan.quotient ? plan.quotient->merged : 0)
+                      << " rerooted=" << (plan.quotient ? plan.quotient->rerooted : 0)
+                      << " lifted=" << (plan.quotient ? plan.quotient->lifted : 0)
+                      << " projected_visits=" << projectedVisits
+                      << " label_pairs=" << (plan.quotient && plan.quotient->projection)
                       << " cycles=" << (plan.quotient ? plan.quotient->cycles : 0)
                       << " folded=" << (plan.quotient ? plan.quotient->folded : 0)
                       << " open_paths=" << (plan.quotient ? plan.quotient->open : 0)

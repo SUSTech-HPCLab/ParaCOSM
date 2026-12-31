@@ -1,4 +1,95 @@
 // Included inside Quotient.
+// Estimate updates to a single row by propagating upper bounds from
+// its children. A conjunction of gates can open just once. A very wide
+// row is safe to scan on a one-shot change, but not on every insertion
+// at another hub. These bounds decide cost only.
+bool propagation(const EdgeRuns &types, Tree &tree) const {
+    tree.live = tree.replay = 0;
+    uint changes[limit]{};
+    bool feasible = true;
+    for (uint j = 0; j < tree.size; ++j) {
+        uint i = tree.order[j];
+        const auto &node = tree.nodes[i];
+        const auto &col = columns[node.column];
+        for (uint m = node.required; m; m &= m - 1)
+            if (types.changing & (1u << node.slot[std::countr_zero(m)]))
+                changes[i] = 1;
+        for (uint m = node.children; m; m &= m - 1) {
+            uint child = std::countr_zero(m), slot = tree.nodes[child].up;
+            size_t perEdge = changes[child] + ((types.changing >> slot) & 1u);
+            changes[i] = std::min<size_t>(1u << 24, changes[i] + perEdge * col.maximum[slot]);
+        }
+        if (tree.lifted() && i == tree.anchor)
+            changes[i] = 1u << 24; // repeated changes from the core
+        if (changes[i]) {
+            tree.live |= 1u << i;
+            if (node.parent != limit) {
+                tree.replay |= 1u << node.up;
+                size_t width = col.maximum[node.up];
+                if (width > 4096 && width * changes[i] > (1u << 25))
+                    feasible = false;
+            }
+        }
+        if (tree.core & (1u << i))
+            for (uint m = tree.adjacent[i] & tree.core; m; m &= m - 1)
+                tree.replay |= 1u << tree.edge(i, std::countr_zero(m));
+    }
+    tree.replay &= types.changing;
+    return feasible;
+}
+
+// Reverse one attachment path, then recover postorder. The static
+// triangle and its folded descendants keep their original orientation.
+bool reroot(const EdgeRuns &types, Tree &tree) const {
+    for (uint root = 0; root < tree.size; ++root) {
+        uint ancestor = root;
+        while (tree.nodes[ancestor].parent != limit)
+            ancestor = tree.nodes[ancestor].parent;
+        if (root == ancestor || (tree.folded ? ancestor != tree.anchor :
+                                 ancestor != tree.path[0] && ancestor != tree.path[1]))
+            continue;
+        Tree candidate = tree;
+        candidate.anchor = ancestor;
+        candidate.roots |= 1u << root;
+        uint child = limit;
+        uint8_t slot = 0;
+        for (uint i = root; i != limit;) {
+            auto &node = candidate.nodes[i];
+            uint parent = node.parent;
+            if (child != limit)
+                node.children &= ~(1u << child);
+            if (parent != limit)
+                node.children |= 1u << parent;
+            node.parent = child;
+            child = i;
+            std::swap(slot, node.up);
+            i = parent;
+        }
+        uint done = 0, end = 0;
+        while (end < tree.size) {
+            const uint before = end;
+            for (uint i = 0; i < tree.size; ++i) {
+                // Build the core marginal before sending it through
+                // the reversed path. Every other core role must be ready.
+                uint need = candidate.nodes[i].children;
+                if (i == ancestor && candidate.lifted())
+                    need |= candidate.core ^ (1u << ancestor);
+                if (!(done & (1u << i)) && !(need & ~done)) {
+                    candidate.order[end++] = i;
+                    done |= 1u << i;
+                }
+            }
+            if (before == end)
+                return false;
+        }
+        if (propagation(types, candidate)) {
+            tree = std::move(candidate);
+            return true;
+        }
+    }
+    return false;
+}
+
 // A loop or two different types on one edge makes a term zero.
 // Choose a high-degree root in each component, keeping propagation
 // towards the roots on narrow rows. Store the reverse traversal.
@@ -49,7 +140,22 @@ bool orient(const EdgeRuns &types, Tree tree) {
         if (begin == end) {
             auto score = [&](uint v) {
                 bool internal = tree.nodes[v].required || std::popcount(adjacent[v]) > 1;
-                return std::pair{internal, width[v]};
+                // On grouped graphs long arms multiply the cost of
+                // propagation. Minimize the maximum distance to a leaf,
+                // keeping the wider hub at the root in a tie.
+                unsigned height = 0;
+                if (projection) {
+                    uint seen = 0, fringe = 1u << v;
+                    while (fringe) {
+                        seen |= fringe;
+                        uint next = 0;
+                        for (uint m = fringe; m; m &= m - 1)
+                            next |= adjacent[std::countr_zero(m)];
+                        fringe = next & ~seen;
+                        ++height;
+                    }
+                }
+                return std::tuple{internal, limit - height, width[v]};
             };
             uint root = std::countr_zero(pending);
             for (uint m = pending; m; m &= m - 1) {
@@ -80,26 +186,41 @@ bool orient(const EdgeRuns &types, Tree tree) {
         }
     }
     std::reverse(tree.order, tree.order + end);
-    // Large child rows can only cause repeated fan-out if a
-    // subtree or gate changes the child's weight during replay.
-    for (uint i = 0; i < tree.size; ++i) {
-        const auto &node = tree.nodes[i];
-        if (node.parent != limit && tree.changing(i) && columns[node.column].maximum[node.up] > 4096)
+    if (!propagation(types, tree)) {
+        // Turn a static triangle or an endpoint marginal into a
+        // vertex weight and move the root towards the busy hub.
+        if (!tree.core || tree.open || tree.path[0] == limit)
+            return false;
+        markFolded(tree, types);
+        if (!reroot(types, tree))
             return false;
     }
-    // Leaf messages need the new link only at insertion. A future
-    // propagation can reread an old row only on the other slots.
-    for (uint i = 0; i < tree.size; ++i) {
-        const auto &node = tree.nodes[i];
-        if (node.parent != limit && tree.changing(i))
-            tree.replay |= 1u << node.up;
-        if (tree.core & (1u << i))
-            for (uint m = adjacent[i] & tree.core; m; m &= m - 1)
-                tree.replay |= 1u << tree.edge(i, std::countr_zero(m));
-    }
-    tree.replay &= types.changing;
     terms.push_back(tree);
     return terms.size() <= maxTerms;
+}
+
+// Fixed roles with identical slots, neighbours and candidate domains
+// impose the same conjunction under any permutation of their values.
+// Evaluate the ascending representative and retain its full multiplicity.
+void reduceBindings(const Intersections &index, const EdgeRuns &types) {
+    const size_t original = bindings.size();
+    if (original < 2)
+        return;
+    for (uint m = fixed; m; m &= m - 1) {
+        uint i = std::countr_zero(m);
+        const auto &u = types.roles[i];
+        for (uint a = m & (m - 1); a; a &= a - 1) {
+            uint j = std::countr_zero(a);
+            const auto &v = types.roles[j];
+            if (u.adjacent == v.adjacent && u.slot == v.slot && index.domains[i] == index.domains[j])
+                std::erase_if(bindings, [&](const Binding &b) { return b[i] > b[j]; });
+        }
+    }
+    // Distinct values make every orbit the same size. The 128-bit
+    // bound was checked on the original binding count.
+    const int scale = original / bindings.size();
+    for (auto &term : terms)
+        term.sign *= scale;
 }
 
 // True twins can be exchanged without changing any edge, gate or
@@ -177,4 +298,86 @@ bool enumerate(const EdgeRuns &types, Tree &tree, uint pending, Classes &classes
         tree.size -= fresh;
     }
     return true;
+}
+
+// Equality partitions that are not related by an automorphism of the
+// original pattern may still induce exactly the same labelled join. A
+// column implies all roles in its common mask, so merged roles often
+// reduce to a single column. Keep gates distinguished by fixed role id.
+void mergeEquivalent(uint free) {
+    uint representative[32]{};
+    for (uint m = free; m; m &= m - 1) {
+        const uint i = std::countr_zero(m);
+        uint same = columns[i].common & free;
+        while (same && columns[std::countr_zero(same)].vertices.size() != columns[i].vertices.size())
+            same &= same - 1;
+        representative[i] = same ? std::countr_zero(same) : i;
+    }
+    auto domain = [&](const Node &v) {
+        if (!(v.roles & ~columns[v.column].common))
+            return 1u << representative[v.column];
+        return v.roles;
+    };
+    auto identical = [&](const Tree &a, const Tree &b) {
+        if (a.size != b.size)
+            return false;
+        uint candidates[limit]{}, matched[limit]{};
+        for (uint i = 0; i < a.size; ++i) {
+            const auto &u = a.nodes[i];
+            for (uint j = 0; j < b.size; ++j) {
+                const auto &v = b.nodes[j];
+                if (domain(u) != domain(v) || u.required != v.required ||
+                    std::popcount(a.adjacent[i]) != std::popcount(b.adjacent[j]))
+                    continue;
+                uint gates = u.required;
+                while (gates && u.slot[std::countr_zero(gates)] == v.slot[std::countr_zero(gates)])
+                    gates &= gates - 1;
+                if (!gates)
+                    candidates[i] |= 1u << j;
+            }
+            if (!candidates[i])
+                return false;
+        }
+        // A failed or interrupted isomorphism check just keeps both
+        // terms. A hash or an incomplete mapping never justifies a merge.
+        int budget = 256;
+        auto match = [&](auto &&self, uint i, uint used) -> bool {
+            if (i == a.size)
+                return true;
+            for (uint m = candidates[i] & ~used; m; m &= m - 1) {
+                if (--budget < 0)
+                    return false;
+                uint j = std::countr_zero(m);
+                uint k = 0;
+                for (; k < i; ++k) {
+                    const bool x = a.adjacent[i] & (1u << k);
+                    const bool y = b.adjacent[j] & (1u << matched[k]);
+                    if (x != y || (x && a.edge(i, k) != b.edge(j, matched[k])))
+                        break;
+                }
+                if (k == i) {
+                    matched[i] = j;
+                    if (self(self, i + 1, used | (1u << j)))
+                        return true;
+                }
+            }
+            return false;
+        };
+        return match(match, 0, 0);
+    };
+    size_t keep = 0;
+    for (size_t i = 0; i < terms.size(); ++i) {
+        size_t j = 0;
+        while (j < keep && !identical(terms[j], terms[i]))
+            ++j;
+        if (j < keep)
+            terms[j].sign += terms[i].sign;
+        else {
+            if (i != keep)
+                terms[keep] = std::move(terms[i]);
+            ++keep;
+        }
+    }
+    merged = terms.size() - keep;
+    terms.resize(keep);
 }
