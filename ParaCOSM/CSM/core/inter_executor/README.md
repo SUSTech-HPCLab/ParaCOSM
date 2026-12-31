@@ -43,6 +43,7 @@ NewSP 与 CaLiG 的 [Safe Update 适配器](safe_update/neighborhood.hpp)默认�
 * [森林分区](safe_update/quotient_cost.inl)按每个容斥项估算回放工作量、恢复列和合并结果的代价。增加分区节省的工作量不足时保留较少的分区。不同绑定和容斥项仍然可以并行。只有顶点标签的树查询也能在预计搜索代价较大时使用[按标签对分组的商图](safe_update/quotient_view.inl)。
 * 对稠密、按顶点标签分组的查询，[局部位集](safe_update/window.inl)只在固定回放前缀内有效。每个剩余角色最多 64 个候选，相邻角色检查可见边，同标签角色排除重用。超宽或耗尽计算预算时丢弃整个局部结果，交回原搜索路径。
 * 对单顶点标签、多个边标签的图，先完成必要的候选域筛选。如果存在小的独立分隔集，可枚举它的单射绑定。[中心与分支](safe_update/separator.hpp)增量维护邻居交集和叶子权重。[商图计算](safe_update/quotient.hpp)也允许空分隔集。森林部分按后序将变化向根传播，[带环部分](safe_update/core_plan.inl)按端点对维护路径权重或按候选元组维护尚未满足的约束。两条路径都用容斥消除非单射项，按更新计算差值后再应用结果上限。超过工作量、内存或算术界限均回退。取消时仅提交已完成的连续前缀，两条分解路径在完成归并前可放弃整批。
+* 在高代价的类型化查询上，[分块规划](safe_update/block_plan.inl)在等式约束确定后识别不受更新影响的区域。[消元器](safe_update/blocked.inl)按当前可用空间和连接规模选顺序，跨项复用单边界静态权重。[三端点索引](safe_update/triple_plan.inl)只给出可能的键，初始位置表只包含初始图的边，增量乘积仍按当前前缀维护。超出支持范围时回退。见[四图实测和内存范围](../../../../docs/safe-update-blocks/README.md)。
 * `Index` 的 `visits`、`peak`、`build`、`avoid`、`handoff` 是启发式估计。实际构建看 `strategy`，DFS 内成功的非空候选域位集求值次数看 `joins`，分解路径看 `algorithm=separator`、`algorithm=quotient` 或 `algorithm=cyclic_quotient`。分解任务按绑定、容斥项和连续前缀分区拆分，`jobs` 按每个任务负责的输出份额折算。此时 `lag_ms` 也包含最终归并等待。见[带环商图实验](../../../../docs/safe-update-rings/README.md)与[代价模型实验](../../../../docs/safe-update-cost/README.md)。
 
 ### 其他更新模式

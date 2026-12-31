@@ -44,6 +44,10 @@ def run(data, root, dest):
 
 def report(dest):
     chosen = cases(dest)
+    # A different team size can change the selected plan. Require the
+    # same kernel across modes and repetitions within each team.
+    plan = {}
+    team_stats = {}
     groups = defaultdict(dict)
     hashes = defaultdict(set)
     for r in read(dest / "ablation-trials.csv"):
@@ -53,8 +57,12 @@ def report(dest):
         hashes[v].add(r["binary"])
         assert prior.validate(r, seconds=18) in ("OK", "TIMEOUT")
         if r["status"] == "OK":
-            for field in ("pos", "wraps", "at_cap", "changed", "kernel"):
+            for field in ("pos", "wraps", "at_cap", "changed"):
                 assert r[field] == chosen[k][field], (k, field)
+            signature = (r["kernel"], r["terms"], r["triple_cores"])
+            assert plan.setdefault((k, t), signature) == signature
+            if v == "release":
+                team_stats[k, t] = r
         bucket = groups[k, v, t]
         assert r["rep"] not in bucket
         bucket[r["rep"]] = r
@@ -74,7 +82,7 @@ def report(dest):
         a, b = (centers[k, v, t] for v in MODES)
         item = dict(ds=k[0], size=k[1], rank=k[2], q=chosen[k]["q"], threads=t)
         for field in ("reused_factors", "triple_cores"):
-            item[field] = chosen[k][field]
+            item[field] = team_stats[k, t][field]
         for field in ("ms", "search", "init", "block_ms", "fill_bytes", "rss_kb"):
             item[field + "_unshared"] = a[field]
             item[field + "_release"] = b[field]

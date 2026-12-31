@@ -11,7 +11,7 @@ from analyze import key, read, write, catalog
 from sweep import matrix
 
 
-def build(src, build, main, root):
+def build(src, build, main, root, sites=None):
     exe = root.resolve() / "explain-plan"
     directory = root.resolve() / "explain-source"
     directory.mkdir()
@@ -27,7 +27,7 @@ def build(src, build, main, root):
     # Line numbers pinned to the source manifest. No change to the
     # condition or returned value. Only trace the first-level reason
     # and selected subordinate rejection sites.
-    sites = {
+    sites = sites or {
         "quotient.hpp": {190: "size", 196: "roles", 201: "payoff", 204: "too_few_roles",
                          214: "histogram", 220: "enumeration", 227: "arithmetic",
                          235: "projection", 237: "tasks", 239: "cores", 293: "workspace"},

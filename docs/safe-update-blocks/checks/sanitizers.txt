@@ -1,0 +1,12 @@
+Thu Dec 31 12:45:29 UTC 2026
+set -eo pipefail
+date
+ulimit -c 0
+cd ParaCOSM/CSM
+g++-12 -O1 -g1 -fopenmp -std=gnu++20 -fsanitize=address,undefined -fno-sanitize-recover=all -fno-omit-frame-pointer -no-pie -DPCSM_CPU_ONLY -I. -Iexternal -o ../../blocks_san tests/safe_update_blocks.cpp graph_storage/graph.cpp -ltbb -lpthread
+cd ../..
+OMP_WAIT_POLICY=PASSIVE ./blocks_san
+date
+eab92c9fd34a2f92064875817c313b8880b64876bfa8803bdce3f3105182efe3  blocks_san
+PASS ASan and UBSan, exit 0
+Thu Dec 31 12:45:30 UTC 2026

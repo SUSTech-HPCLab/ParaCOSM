@@ -1,0 +1,17 @@
+Thu Dec 31 10:43:55 UTC 2026
+-- C++ compiler: GNU 12.4.0
+-- Configuring done (1.6s)
+-- Generating done (0.0s)
+-- Build files have been written to: BUILD_ROOT/final
+[  4%] Building CXX object CMakeFiles/csm.dir/core/inter_executor/safe_updates.cpp.o
+[  9%] Linking CXX executable bin/csm
+[100%] Built target csm
+[ 50%] Building CXX object CMakeFiles/safe_update_invariants.dir/tests/safe_update_invariants.cpp.o
+[100%] Linking CXX executable safe_update_invariants
+[100%] Built target safe_update_invariants
+[ 33%] Building CXX object CMakeFiles/safe_update_blocks.dir/tests/safe_update_blocks.cpp.o
+[ 66%] Linking CXX executable safe_update_blocks
+[100%] Built target safe_update_blocks
+0440834c8b8f09ae0afb039c822d17533566fb61d538e997f76607097093d96e  before
+6af08e37305d8fc014a70f0497641401852c4ec4374c4c3f2c1afd916709140c  release
+Thu Dec 31 10:45:07 UTC 2026
