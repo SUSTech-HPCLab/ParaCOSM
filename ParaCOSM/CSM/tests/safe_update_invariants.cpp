@@ -1,6 +1,7 @@
 // Deterministic boundary tests for the private Safe Update components.
 // Keep checks active in Release builds, including builds with NDEBUG.
 #include "core/inter_executor/safe_update/replay.hpp"
+#include "core/inter_executor/safe_update/quotient.hpp"
 #include "core/inter_executor/safe_update/scheduler.hpp"
 #include "core/inter_executor/safe_update/writeback.hpp"
 
@@ -13,6 +14,16 @@ void require(bool ok, const char *message) {
 }
 
 void testCost() {
+    // One slice costs 100 units to restore and 100 to reduce. At
+    // 2400 replay units the fourth slice saves exactly 200. More
+    // concurrent bindings should leave less headroom for splitting.
+    Quotient::Estimate forest{100, 2400};
+    require(forest.slices(8, 200, 1) == 4, "wrong marginal split boundary");
+    require(forest.slices(8, 200, 8) == 3, "independent jobs not charged");
+    require(forest.slices(2, 200, 1) == 2, "exceeded available snapshots");
+    forest.restore = 2000;
+    require(forest.slices(8, 200, 1) == 1, "unprofitable forest split");
+
     SearchCost model;
     model.handoff = 4096;
     require(!model.batch(64, 128, 0, 0), "no helpers");
