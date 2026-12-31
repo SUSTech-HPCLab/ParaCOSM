@@ -2,6 +2,9 @@
 // subtrees meet it at one vertex, marginalize its other two roles once.
 // Only the marginal at the attachment participates in later updates.
 void markFolded(Tree &tree, const EdgeRuns &types) const {
+    for (uint i = 0; i < tree.size; ++i)
+        if (tree.nodes[i].factor || tree.nodes[i].bridge)
+            return;
     const auto x = tree.path[0], y = tree.path[1], z = tree.path[2];
     if (tree.open || z == limit || tree.path[3] != limit ||
         (tree.replay & ((1u << tree.edge(x, y)) | (1u << tree.edge(x, z)) | (1u << tree.edge(y, z)))))

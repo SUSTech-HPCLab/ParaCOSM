@@ -21,15 +21,39 @@ struct Quotient : SmallBindings {
         std::vector<uint> base;
     };
     std::vector<Leaf> leaves;
+    struct Arc {
+        Wide value;
+        uint vertex;
+        bool operator<(const Arc &b) const { return vertex < b.vertex; }
+    };
+    using Bridge = std::vector<std::vector<Arc>>;
     struct Node {
+        std::shared_ptr<const Bridge> bridge;
+        std::shared_ptr<const std::vector<Wide>> factor;
         uint leaf = UINT32_MAX;
         uint roles = 0, column = 0, parent = limit, children = 0, required = 0;
         uint8_t slot[32]{}, up = 0;
     };
     using Core = SparseCore<limit>;
+    struct Triple {
+        uint a, b, c, inner, outer, cross;
+        bool symmetric = false;
+        uint reuse = 0;
+        std::vector<uint> baseIds;
+        std::vector<std::pair<uint, uint>> ranges;
+        CyclePairs pairs, triples, other;
+        std::vector<uint> first, next, opposite;
+        size_t bytes(size_t third) const {
+            const auto count = triples.keys.size() * std::popcount(inner) +
+                               pairs.keys.size() * std::popcount(outer) +
+                               other.keys.size() * std::popcount(cross);
+            return sizeof(Wide) * (count + (cross ? other.keys.size() : outer ? pairs.keys.size() : third));
+        }
+    };
     struct Tree {
+        std::shared_ptr<const Triple> triple;
         Node nodes[limit];
-        uint order[limit], size = 0, roots = 0;
+        uint order[limit]{}, size = 0, roots = 0;
         int sign = 1;
         uint core = 0, adjacent[limit]{}, replay = 0, live = 0;
         // Endpoints followed by path interiors. A triangle has one
@@ -38,6 +62,8 @@ struct Quotient : SmallBindings {
         std::array<uint, limit + 1> path;
         Tree() { path.fill(limit); }
         uint anchor = limit, folded = 0;
+        uint pivotSide = limit;
+        size_t incidences = 0;
         bool open = false;
         // An active cycle can feed its endpoint marginal into a tree.
         bool lifted() const { return anchor != limit && !folded; }
@@ -45,13 +71,17 @@ struct Quotient : SmallBindings {
         std::shared_ptr<CyclePairs> pairs;
         std::shared_ptr<Core> sparse;
         bool empty() const {
+            if (triple)
+                return triple->triples.keys.empty();
             return sparse ? sparse->tuples.empty() : pairs && pairs->keys.empty();
         }
 
         uint edge(uint i, uint j) const {
             return nodes[i].slot[std::countr_zero(nodes[j].roles)];
         }
-        bool changing(uint i) const { return nodes[i].required || nodes[i].children; }
+        bool changing(uint i) const {
+            return nodes[i].required || nodes[i].children || nodes[i].factor || nodes[i].bridge;
+        }
     };
     struct Column {
         std::vector<uint> vertices;
@@ -60,6 +90,10 @@ struct Quotient : SmallBindings {
         uint common = UINT32_MAX; // role bits present on every candidate
     };
     std::array<Column, 32> columns;
+    bool raw = false;
+    size_t blocks = 0, eliminated = 0, fillPairs = 0;
+    size_t reusedFactors = 0, workspace = 0, bridges = 0, projected = 0;
+    double blockMs = 0, supportMs = 0;
     std::vector<Tree> terms;
     struct Job {
         size_t task, slice, parts, cost;
@@ -135,6 +169,7 @@ struct Quotient : SmallBindings {
         }
     }
 
+#include "triple_plan.inl"
 #include "core_plan.inl"
 
 #include "partitions.inl"
@@ -183,6 +218,8 @@ struct Quotient : SmallBindings {
     }
 
 #include "quotient_cost.inl"
+#include "blocked.inl"
+#include "block_plan.inl"
 
     bool prepare(const Intersections &index, const View &rows, const Delta &delta, size_t n,
                  size_t threads, uint64_t visits) {
@@ -226,6 +263,11 @@ struct Quotient : SmallBindings {
         if (!fits(terms.back()))
             return false;
         reduceBindings(index, types);
+        return finish(rows, delta, n, threads);
+    }
+
+    bool finish(const View &rows, const Delta &delta, size_t n, size_t threads) {
+        const auto &types = *rows.runs;
         for (const auto &term : terms)
             cycles += term.core != 0 && !term.open;
         if (std::any_of(terms.begin(), terms.end(), [](const Tree &t) { return t.core != 0; })) {
@@ -254,15 +296,23 @@ struct Quotient : SmallBindings {
         }
         prepareLeaves(rows, threads);
         size_t memory = 0, work = 0;
+        std::vector<size_t> privateBytes;
         for (auto &term : terms) {
             folded += term.folded != 0;
             open += term.open;
             sparse += term.sparse != nullptr;
             size_t bytes = term.pairs ? term.ways * sizeof(Wide) * term.pairs->keys.size() : 0;
+            if (term.triple) {
+                ++projected;
+                const auto &t = *term.triple;
+                bytes += t.bytes(columns[term.nodes[t.c].column].vertices.size());
+            }
             if (term.sparse)
                 bytes += term.sparse->tuples.size();
             if (term.lifted())
                 bytes += sizeof(Wide) * columns[term.nodes[term.anchor].column].vertices.size();
+            if (term.pivotSide != limit)
+                bytes += sizeof(uint) * (term.pairs->keys.size() + 2 * term.incidences);
             if (term.pairs) {
                 size_t hubs = term.pairs->cached[0] + term.pairs->cached[1];
                 cached += hubs;
@@ -284,9 +334,11 @@ struct Quotient : SmallBindings {
                         bytes += size * sizeof(uint);
                 }
             }
+            privateBytes.push_back(bytes);
             memory = std::max(memory, bytes);
         }
-        memory += (delta.sparse ? 2 * n + 1 : rows.vertices) * sizeof(uint) + n * sizeof(Wide);
+        const size_t common = (delta.sparse ? 2 * n + 1 : rows.vertices) * sizeof(uint) + n * sizeof(Wide);
+        memory += common;
         const size_t tasks = terms.size() * bindings.size();
         const size_t capacity = std::min(threads, (size_t{2} << 30) / memory);
         if (!capacity || (work + n * terms.size()) * bindings.size() >= 64000000 * std::min(tasks, capacity))
@@ -309,6 +361,10 @@ struct Quotient : SmallBindings {
             if (target > 1 && width >= 16)
                 target = std::bit_ceil(target);
             size_t parts = std::clamp<size_t>(std::min(target, n / minimum), 1, bands);
+            // A cyclic slice restores the entire path table. Extra
+            // slices of short streams often cost more than the replay.
+            if (blocks && tree.core && !tree.lifted() && parts > 1)
+                parts = std::min(parts, std::max<size_t>(1, n / 393216));
             if (!tree.core && parts > 1)
                 parts = prediction.slices(parts, n, std::min(capacity, tasks));
             partitions = std::max(partitions, parts);
@@ -319,6 +375,24 @@ struct Quotient : SmallBindings {
         std::stable_sort(schedule.begin(), schedule.end(),
                          [](const Job &a, const Job &b) { return a.cost > b.cost; });
         workers = std::min(capacity, schedule.size());
+        if ((projected || blocks) && workers < std::min(threads, schedule.size())) {
+            // Jobs are claimed at most once. Even a worst-case overlap
+            // of k jobs needs no more than the k largest states, one
+            // head array and partial-count vector per worker. Count
+            // each slice and each binding separately in this bound.
+            std::vector<size_t> bytes;
+            for (const auto &job : schedule)
+                bytes.push_back(common + privateBytes[job.task % terms.size()]);
+            std::sort(bytes.rbegin(), bytes.rend());
+            size_t left = size_t{2} << 30;
+            workers = 0;
+            for (size_t charge : bytes) {
+                if (charge > left || workers == threads)
+                    break;
+                ++workers;
+                left -= charge;
+            }
+        }
         return true;
     }
 

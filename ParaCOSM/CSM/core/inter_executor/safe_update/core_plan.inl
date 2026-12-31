@@ -146,6 +146,11 @@ size_t pathVolume(const Tree &tree, uint pivot, const View &rows, const Delta &d
 bool buildPairs(Tree &tree, const View &rows, const Delta &delta) const {
     if (tree.folded)
         return foldTriangle(tree, rows, delta);
+    if (tree.pivotSide != limit &&
+        !possiblePairs(tree,rows,delta,tree.anchor,[&](uint,uint,uint) {
+            return ++tree.incidences <= (1u << 22);
+        }))
+        return false;
     tree.pairs = std::make_shared<CyclePairs>();
     auto &pairs = *tree.pairs;
     const uint a = tree.path[0], b = tree.path[1];
@@ -265,6 +270,7 @@ bool prepareCores(const View &rows, const Delta &delta, size_t n, size_t threads
                 uint j = std::countr_zero(m);
                 key.push_back(term.nodes[j].roles);
                 key.push_back(term.changing(j));
+                key.push_back(term.nodes[j].required || term.nodes[j].children);
             }
             source[i] = first.emplace(std::move(key), i).first->second;
         }
@@ -276,6 +282,11 @@ bool prepareCores(const View &rows, const Delta &delta, size_t n, size_t threads
     for (size_t i : unique)
         lists += terms[i].path[0] == limit;
     const size_t capacity = std::min(Core::maxTuples, (size_t{1} << 24) / std::max<size_t>(1, lists));
+    size_t eligible = 0;
+    for (size_t i : unique)
+        if (terms[i].path[0] == limit && prepareTriple(terms[i],rows,delta,0))
+            ++eligible;
+    const size_t tripleCapacity = std::min(size_t{1} << 23, (size_t{1} << 24) / std::max<size_t>(1, eligible));
     const size_t budget = std::min({size_t{1} << 26, std::max(n * 128, size_t{1} << 22),
                                     (size_t{1} << 29) / std::max<size_t>(1, lists)});
     bool failed = false;
@@ -284,6 +295,8 @@ bool prepareCores(const View &rows, const Delta &delta, size_t n, size_t threads
     for (size_t j = 0; j < unique.size(); ++j) {
         auto &term = terms[unique[j]];
         if (term.path[0] == limit) {
+            if (prepareTriple(term,rows,delta,tripleCapacity))
+                continue;
             term.sparse = std::make_shared<Core>();
             if (!term.sparse->build(term, columns, rows, delta, budget, capacity))
                 failed = true;
@@ -296,8 +309,10 @@ bool prepareCores(const View &rows, const Delta &delta, size_t n, size_t threads
     for (size_t i = 0; i < terms.size(); ++i)
         if (source[i] != i) {
             ++shared;
+            terms[i].triple = terms[source[i]].triple;
             terms[i].sparse = terms[source[i]].sparse;
             terms[i].pairs = terms[source[i]].pairs;
+            terms[i].incidences = terms[source[i]].incidences;
             terms[i].marginal = terms[source[i]].marginal;
         }
     return true;

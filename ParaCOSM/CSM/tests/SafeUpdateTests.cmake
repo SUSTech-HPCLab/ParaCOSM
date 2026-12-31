@@ -1,8 +1,11 @@
 add_executable(safe_update_invariants tests/safe_update_invariants.cpp)
-target_link_libraries(safe_update_invariants PRIVATE TBB::tbb pthread OpenMP::OpenMP_CXX)
-target_include_directories(safe_update_invariants PRIVATE ${CMAKE_CURRENT_SOURCE_DIR} ${CMAKE_CURRENT_SOURCE_DIR}/external)
-add_test(NAME safe_update.invariants COMMAND safe_update_invariants)
-set_tests_properties(safe_update.invariants PROPERTIES LABELS safe_update TIMEOUT 30)
+add_executable(safe_update_blocks tests/safe_update_blocks.cpp graph_storage/graph.cpp)
+foreach(name IN ITEMS invariants blocks)
+    target_link_libraries(safe_update_${name} PRIVATE TBB::tbb pthread OpenMP::OpenMP_CXX)
+    target_include_directories(safe_update_${name} PRIVATE ${CMAKE_CURRENT_SOURCE_DIR} ${CMAKE_CURRENT_SOURCE_DIR}/external)
+    add_test(NAME safe_update.${name} COMMAND safe_update_${name})
+    set_tests_properties(safe_update.${name} PROPERTIES LABELS safe_update TIMEOUT 30)
+endforeach()
 
 find_package(Python3 QUIET COMPONENTS Interpreter)
 if(NOT Python3_Interpreter_FOUND)
@@ -42,7 +45,7 @@ set_tests_properties(safe_update.taskflow_insertions PROPERTIES LABELS safe_upda
 
 add_custom_target(check-safe-update
     COMMAND "${CMAKE_CTEST_COMMAND}" -C "$<CONFIG>" -L "^safe_update$" --output-on-failure
-    DEPENDS csm safe_update_invariants USES_TERMINAL VERBATIM)
+    DEPENDS csm safe_update_invariants safe_update_blocks USES_TERMINAL VERBATIM)
 
 add_test(NAME safe_update.batch_modes
     COMMAND "${Python3_EXECUTABLE}" -B "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_update_modes.py"

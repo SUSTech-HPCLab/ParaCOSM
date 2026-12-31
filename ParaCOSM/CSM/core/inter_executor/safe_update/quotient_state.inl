@@ -47,12 +47,12 @@ struct State {
     Wide product(uint i, uint k, uint exclude = limit, bool local = false) const {
         if (tree.nodes[i].required && missing[i][k])
             return 0;
-        Wide value = 1;
+        Wide value = tree.nodes[i].factor ? (*tree.nodes[i].factor)[k] : 1;
         if (!local && i == tree.anchor) {
             if (tree.lifted())
-                value = marginal[k];
+                value *= marginal[k];
             else if (!tree.core)
-                value = (*tree.marginal)[k];
+                value *= (*tree.marginal)[k];
         }
         for (uint m = tree.nodes[i].children & ~(1u << exclude); m; m &= m - 1) {
             uint child = std::countr_zero(m);
@@ -86,6 +86,11 @@ struct State {
                 cycleChange(i, x, change);
             else
                 roots[i] += change;
+            return;
+        }
+        if (node.bridge) {
+            for (const auto &arc : (*node.bridge)[key(i,x)])
+                increase(i,arc.vertex,change*arc.value);
             return;
         }
         for (uint y : rows.neighbors(x, node.up))
@@ -184,7 +189,10 @@ struct State {
                     continue;
                 if (node.parent == limit)
                     roots[i] += value;
-                else {
+                else if (node.bridge) {
+                    for (const auto &arc : (*node.bridge)[k])
+                        sum[i][key(node.parent, arc.vertex)] += value*arc.value;
+                } else {
                     for (uint y : rows.neighbors(x, node.up))
                         if (valid(node.parent, y))
                             sum[i][key(node.parent, y)] += value;

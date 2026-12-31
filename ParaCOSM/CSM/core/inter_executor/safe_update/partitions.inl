@@ -40,15 +40,27 @@ bool propagation(const EdgeRuns &types, Tree &tree) const {
 
 // Reverse one attachment path, then recover postorder. The static
 // triangle and its folded descendants keep their original orientation.
-bool reroot(const EdgeRuns &types, Tree &tree) const {
+bool reroot(const EdgeRuns &types, Tree &tree, uint target = limit) const {
     for (uint root = 0; root < tree.size; ++root) {
+        if (target != limit && root != target)
+            continue;
         uint ancestor = root;
         while (tree.nodes[ancestor].parent != limit)
             ancestor = tree.nodes[ancestor].parent;
-        if (root == ancestor || (tree.folded ? ancestor != tree.anchor :
-                                 ancestor != tree.path[0] && ancestor != tree.path[1]))
+        if (root == ancestor || (tree.folded && ancestor != tree.anchor))
             continue;
         Tree candidate = tree;
+        if (!tree.folded && ancestor != tree.path[0] && ancestor != tree.path[1]) {
+            // A pivot can also separate two changing regions. Bound
+            // the full projected incidence before admitting this plan.
+            if (!(tree.core & (1u << ancestor)) || tree.path[0] == limit)
+                continue;
+            for (uint s = 0; s < tree.ways; ++s)
+                if (tree.path[2+s] == ancestor)
+                    candidate.pivotSide = s;
+            if (candidate.pivotSide == limit)
+                continue;
+        }
         candidate.anchor = ancestor;
         candidate.roots |= 1u << root;
         uint child = limit;
@@ -93,7 +105,7 @@ bool reroot(const EdgeRuns &types, Tree &tree) const {
 // A loop or two different types on one edge makes a term zero.
 // Choose a high-degree root in each component, keeping propagation
 // towards the roots on narrow rows. Store the reverse traversal.
-bool orient(const EdgeRuns &types, Tree tree) {
+bool orient(const EdgeRuns &types, Tree tree, Tree *result = nullptr) {
     auto &adjacent = tree.adjacent;
     uint width[limit]{};
     for (uint i = 0; i < tree.size; ++i) {
@@ -129,6 +141,45 @@ bool orient(const EdgeRuns &types, Tree tree) {
                 }
             }
         }
+    }
+    if (raw) {
+        // Distinct neighbors in one slot cannot exceed its maximum
+        // degree on the union graph. If only one merge is possible,
+        // that equality holds in every prefix. Retain the coefficient
+        // and let isomorphic terms cancel later.
+        // Leave the original (unmerged) pattern intact for fits().
+        for (uint i = 0; i < tree.size && tree.size < uint(std::popcount(types.all)); ++i) {
+            const auto &col = columns[tree.nodes[i].column];
+            uint group[17]{};
+            for (uint m = adjacent[i]; m; m &= m-1) {
+                uint j = std::countr_zero(m), slot = tree.edge(i,j);
+                group[slot] |= 1u << j;
+                if (std::popcount(group[slot]) <= int(col.maximum[slot]))
+                    continue;
+                uint left = limit, right = limit, options = 0;
+                for (uint x = group[slot]; x; x &= x-1) {
+                    uint v = std::countr_zero(x);
+                    for (uint y = (x & (x-1)) & ~adjacent[v]; y; y &= y-1) {
+                        left = v;
+                        right = std::countr_zero(y);
+                        ++options;
+                    }
+                }
+                if (!options)
+                    return true;
+                if (options > 1)
+                    continue;
+                Tree next;
+                next.sign = tree.sign;
+                for (uint x = 0; x < tree.size; ++x)
+                    if (x != right)
+                        next.nodes[next.size++].roles = tree.nodes[x].roles;
+                next.nodes[left].roles |= tree.nodes[right].roles;
+                return orient(types, std::move(next));
+            }
+        }
+        terms.push_back(std::move(tree));
+        return terms.size() <= maxTerms;
     }
     if (!orientCycle(tree, adjacent))
         return false;
@@ -194,6 +245,10 @@ bool orient(const EdgeRuns &types, Tree tree) {
         markFolded(tree, types);
         if (!reroot(types, tree))
             return false;
+    }
+    if (result) {
+        *result = std::move(tree);
+        return true;
     }
     terms.push_back(tree);
     return terms.size() <= maxTerms;

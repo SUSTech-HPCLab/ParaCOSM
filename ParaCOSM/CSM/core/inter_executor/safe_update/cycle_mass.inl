@@ -31,11 +31,40 @@ void addMarginal(uint x, Wide diff) {
         propagate(i, x, diff * product(i, k, limit, true));
 }
 
-void addPath(uint side, uint x, uint y, Wide change) {
+// The attachment may itself be an interior of a two-hop path. Keep
+// only completed interiors at each pair, in this worker's prefix.
+// A newly completed interior receives the current product once. Later
+// changes of the other paths visit only this pair's visible interiors.
+struct Incidence { uint vertex, next; };
+std::vector<uint> firstPivot;
+std::vector<Incidence> pivots;
+void sendToPivots(uint id, Wide diff) {
+    if (!diff)
+        return;
+    for (uint k = firstPivot[id]; k != CyclePairs::absent; k = pivots[k].next)
+        addMarginal(pivots[k].vertex,diff);
+}
+
+void addPath(uint side, uint x, uint y, Wide change, uint pivot = UINT32_MAX) {
     const uint id = tree.pairs->lookup(x, y);
     if (id == CyclePairs::absent)
         return;
     auto *bucket = mass.data() + size_t(id) * tree.ways;
+    if (tree.pivotSide != limit) {
+        Wide delta = change * weight(tree.path[0],x) * weight(tree.path[1],y);
+        for (uint k = 0; k < tree.ways; ++k)
+            if (k != side && k != tree.pivotSide)
+                delta *= bucket[k];
+        if (side == tree.pivotSide) {
+            pivots.push_back({pivot,firstPivot[id]});
+            firstPivot[id] = pivots.size()-1;
+            addMarginal(pivot,delta);
+        } else {
+            bucket[side] += change;
+            sendToPivots(id,delta);
+        }
+        return;
+    }
     bucket[side] += change;
     Wide diff = change;
     if (tree.ways == 2)
@@ -68,7 +97,7 @@ void addPath(uint side, uint x, uint y, Wide change) {
 void pivotChange(uint side, uint z, Wide change) {
     uint i = tree.path[side + 2];
     visible(z, i, tree.path[0], [&](uint x) {
-        visible(z, i, tree.path[1], [&](uint y) { addPath(side, x, y, change); });
+        visible(z, i, tree.path[1], [&](uint y) { addPath(side, x, y, change, z); });
     });
 }
 
@@ -85,7 +114,16 @@ Wide tupleWeight(uint id, uint except = limit) const {
     return value;
 }
 
+#include "triple_mass.inl"
+
 void cycleChange(uint i, uint v, Wide change) {
+    if (tree.triple) {
+        if (tree.triple->c == i)
+            cycleSum += joined[key(i,v)]*change;
+        else
+            expandTriple(i,v,change);
+        return;
+    }
     if (tree.folded) {
         cycleSum += change * (*tree.marginal)[key(i, v)];
         return;
@@ -112,6 +150,14 @@ void cycleChange(uint i, uint v, Wide change) {
         cycleSum += change * subtotal[end][cache];
     for (uint j = pairs.first[end][k]; j != CyclePairs::absent; j = pairs.next[end][j]) {
         const auto *bucket = mass.data() + size_t(j) * tree.ways;
+        if (tree.pivotSide != limit) {
+            Wide contribution = change * weight(other,pairs.vertex(j,end^1));
+            for (uint s = 0; s < tree.ways; ++s)
+                if (s != tree.pivotSide)
+                    contribution *= bucket[s];
+            sendToPivots(j,contribution);
+            continue;
+        }
         Wide diff = change * bucket[0] * bucket[1];
         for (uint s = 2; s < tree.ways; ++s)
             diff *= bucket[s];
@@ -133,6 +179,10 @@ void cycleChange(uint i, uint v, Wide change) {
 }
 
 void initializeCycle() {
+    if (tree.triple) {
+        initializeTriple();
+        return;
+    }
     if (tree.folded) {
         for (uint k = 0; k < tree.marginal->size(); ++k)
             if ((*tree.marginal)[k])
@@ -158,6 +208,10 @@ void initializeCycle() {
     mass.resize(pairs.keys.size() * tree.ways);
     if (mass.empty())
         return;
+    if (tree.pivotSide != limit) {
+        firstPivot.assign(pairs.keys.size(),CyclePairs::absent);
+        pivots.reserve(tree.incidences);
+    }
     const bool fixedEdge = tree.path[3] == limit &&
                            !(tree.replay & (1u << tree.edge(tree.path[0], tree.path[1])));
     if (fixedEdge)
@@ -175,7 +229,7 @@ void initializeCycle() {
             for (uint x : plan.columns[tree.nodes[i].column].vertices) {
                 if (!valid(i, x))
                     continue;
-                Wide v = weight(i, x);
+                Wide v = side == tree.pivotSide ? 1 : weight(i, x);
                 if (v)
                     pivotChange(side, x, v);
             }
@@ -186,6 +240,15 @@ void initializeCycle() {
 // All gate and child changes have been applied, but neither direction
 // of the new edge is visible to the two old-neighbour traversals yet.
 void extendCycle(uint z, uint v, uint slot) {
+    if (tree.triple) {
+        for (uint m = tree.triple->inner | tree.triple->outer | tree.triple->cross; m; m &= m-1) {
+            uint i = std::countr_zero(m);
+            if (valid(i,z))
+                if (Wide w = weight(i,z))
+                    expandTriple(i,z,w,slot,v);
+        }
+        return;
+    }
     if (tree.sparse) {
         const auto &core = *tree.sparse;
         for (auto e : core.edges) {
@@ -211,16 +274,16 @@ void extendCycle(uint z, uint v, uint slot) {
         bool right = slot == tree.edge(i, b) && valid(b, v);
         if (!left && !right)
             continue;
-        Wide w = weight(i, z);
+        Wide w = side == tree.pivotSide ? 1 : weight(i, z);
         if (!w)
             continue;
         if (left)
-            visible(z, i, b, [&](uint y) { addPath(side, v, y, w); });
+            visible(z, i, b, [&](uint y) { addPath(side, v, y, w, z); });
         if (right)
-            visible(z, i, a, [&](uint x) { addPath(side, x, v, w); });
+            visible(z, i, a, [&](uint x) { addPath(side, x, v, w, z); });
         // A homomorphism may use this same edge for both legs.
         // Injectivity is imposed later by the sum over quotient terms.
         if (left && right)
-            addPath(side, v, v, w);
+            addPath(side, v, v, w, z);
     }
 }

@@ -115,7 +115,11 @@ inline bool Probe::ordered(const EdgeRuns::BoundStep *step, uint &budget) {
     return true;
 }
 
+template<bool sample>
 inline void Probe::typedDfs(uint32_t bound, uint32_t pending) {
+    if constexpr (sample)
+        if (++work > allowance)
+            return;
     const auto &types = *rows.runs;
     if (!weighted.empty() && finishWeighted(bound, pending))
         return;
@@ -131,12 +135,12 @@ inline void Probe::typedDfs(uint32_t bound, uint32_t pending) {
         }
         if (part != pending) {
             const auto before = total;
-            typedDfs(bound, part);
+            typedDfs<sample>(bound, part);
             const auto factor = total - before;
             if (!factor)
                 return;
             total = before;
-            typedDfs(bound, pending ^ part);
+            typedDfs<sample>(bound, pending ^ part);
             const auto added = total - before;
             total = added > (cap - before) / factor ? cap : before + added * factor;
             return;
@@ -173,7 +177,7 @@ inline void Probe::typedDfs(uint32_t bound, uint32_t pending) {
                     return;
                 }
                 const auto before = total;
-                typedDfs(bound, pending ^ siblings);
+                typedDfs<sample>(bound, pending ^ siblings);
                 const auto added = total - before;
                 total = added > (cap - before) / factor ? cap : before + added * factor;
                 return;
@@ -213,6 +217,11 @@ inline void Probe::typedDfs(uint32_t bound, uint32_t pending) {
         total += std::min<size_t>(cap - total, best);
         return;
     }
+    if constexpr (sample) {
+        work += best;
+        if (work > allowance)
+            return;
+    }
     auto visit = [&](uint v) {
         if (!(rows.masks[v] & (1u << role)))
             return;
@@ -228,20 +237,20 @@ inline void Probe::typedDfs(uint32_t bound, uint32_t pending) {
             ++total;
         else {
             path[role] = v;
-            typedDfs(bound | (1u << role), remaining);
+            typedDfs<sample>(bound | (1u << role), remaining);
         }
     };
     if (direct) {
         for (uint v : index->domains[role]) {
             visit(v);
-            if (total >= cap)
+            if (total >= cap || (sample && work > allowance))
                 return;
         }
         return;
     }
     for (uint v : rows.neighbors(u, slot)) {
         visit(v);
-        if (total >= cap)
+        if (total >= cap || (sample && work > allowance))
             return;
     }
     if (!(types.changing & (1u << slot)))
@@ -249,7 +258,7 @@ inline void Probe::typedDfs(uint32_t bound, uint32_t pending) {
     for (uint p = head[u]; p != none;) {
         if (links[p].edge == types.edge[slot]) {
             visit(links[p].to);
-            if (total >= cap)
+            if (total >= cap || (sample && work > allowance))
                 return;
             p = links[p].next;
         } else

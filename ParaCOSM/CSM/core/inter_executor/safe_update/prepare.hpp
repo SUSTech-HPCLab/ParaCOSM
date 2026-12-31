@@ -136,9 +136,9 @@ struct PreparedQuery {
     // When the first two levels are very narrow, a late hub can still
     // dominate. Spend at most 128 short ordered walks on the union
     // graph. This estimates build payoff only: discard every count.
-    size_t sampleTail(const Rows &rows, const Delta &delta, size_t n) const {
+    size_t sampleTail(const Rows &rows, const Delta &delta, size_t n, uint budget = 2048,
+                      bool adaptive = false) const {
         const auto &types = *rows.runs;
-        constexpr uint budget = 2048;
         Probe scout(rows, plans, SIZE_MAX, routes, delta, delta.scratch.get());
         scout.head.slots = nullptr; // scratch is vertex-indexed even on sparse streams
         size_t spent = 0, samples = 0, walks = 0;
@@ -158,7 +158,15 @@ struct PreparedQuery {
                     scout.path[b] = y;
                     scout.total = 0;
                     uint left = budget;
-                    spent += scout.ordered(types.compiled[i].data(), left) ? budget - left : budget;
+                    if (adaptive) {
+                        scout.work = 0;
+                        scout.allowance = budget;
+                        const uint bound = (1u << a) | (1u << b);
+                        scout.typedDfs<true>(bound, types.all ^ bound);
+                        spent += std::min<size_t>(scout.work, budget);
+                    } else {
+                        spent += scout.ordered(types.compiled[i].data(), left) ? budget - left : budget;
+                    }
                 }
             }
         }
@@ -192,6 +200,17 @@ struct PreparedQuery {
                     return;
                 quotient.reset();
             }
+        }
+        // Test the adaptive DFS as well: a clipped static order can miss
+        // cheap sibling and component factorizations. Only invest in
+        // blocks if both orders still indicate expensive replay.
+        if (modeled && Quotient::worthBlocking(*rows.runs, n, rows.vertices, cost.visits) &&
+            sampleTail(rows, delta, n, 16384, true) >= 4096 * n &&
+            sampleTail(rows, delta, n, 16384) >= 4096 * n) {
+            quotient = std::make_unique<Quotient>();
+            if (quotient->prepareBlocks(rows, delta, n, threads))
+                return;
+            quotient.reset();
         }
         intersections->build(rows, delta, n, band, threads);
     }

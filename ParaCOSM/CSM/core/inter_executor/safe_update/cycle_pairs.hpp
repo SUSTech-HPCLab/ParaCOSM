@@ -36,17 +36,19 @@ struct CyclePairs {
             slots[bucket(keys[j])] = j;
     }
 
-    bool insert(uint x, uint y) {
+    bool insert(uint x, uint y, size_t capacity = maxPairs, uint *offset = nullptr) {
         if (keys.size() * 2 >= slots.size())
             rebuild(std::max<size_t>(256, 2 * slots.size()));
         uint64_t k = key(x, y);
         auto &id = slots[bucket(k)];
-        if (id != absent)
-            return true;
-        if (keys.size() == maxPairs)
-            return false;
-        id = keys.size();
-        keys.push_back(k);
+        if (id == absent) {
+            if (keys.size() >= capacity)
+                return false;
+            id = keys.size();
+            keys.push_back(k);
+        }
+        if (offset)
+            *offset = id;
         return true;
     }
 

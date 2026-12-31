@@ -226,7 +226,7 @@ struct Probe {
     bool adjacent(uint u, uint v, uint slot) const;
     bool across(uint u, uint v, uint slot) const;
     bool ordered(const EdgeRuns::BoundStep *step, uint &budget);
-    void typedDfs(uint32_t bound, uint32_t pending);
+    template <bool sample = false> void typedDfs(uint32_t bound, uint32_t pending);
     size_t typedSearch(const InsertUnit &e);
 
     struct Start { unsigned index; bool reverse; };
