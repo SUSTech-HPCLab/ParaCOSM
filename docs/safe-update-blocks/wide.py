@@ -87,7 +87,7 @@ def count(axes, core, weights, edges):
             return 0
         other, marginal = table
         if keys is None:
-            assert len(nbrs) == 3
+            assert len(nbrs) == len(axes)
             keys, values = table
             coords = {}
             left = keys.copy()
