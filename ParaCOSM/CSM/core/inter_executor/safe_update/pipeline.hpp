@@ -22,7 +22,10 @@ struct Pipeline {
     const size_t threads;
     std::vector<size_t> jobs, remoteJobs, advances, loads;
     std::vector<Timing> timing;
+    using Wide = SmallBindings::Wide;
     std::unique_ptr<size_t[]> counts;
+    std::unique_ptr<Wide[]> wideCounts;
+    Wide count(size_t j) const { return wideCounts ? wideCounts[j] : counts[j]; }
     size_t applied = 0, writers = 0;
     double search_ms = 0, first = 0, last = 0;
 
@@ -141,7 +144,7 @@ struct Pipeline {
         applied = std::min(selected.size(), complete * grain);
     }
 
-    void run(const PreparedQuery &plan, const Rows &rows, const Support &support,
+    void run(PreparedQuery &plan, const Rows &rows, const Support &support,
              const LeafIndex &index, Delta &delta, Domains &domains, const ReplayLayout &layout,
              std::span<const uint> selected, size_t cap, std::atomic_bool &stop,
              RowWriter &writer, Clock::time_point t0) {
@@ -153,12 +156,29 @@ struct Pipeline {
             }
         };
         auto done = [&](int tid) { timing[tid].search = elapsedMs(t0); };
-        if (plan.quotient) {
-            applied = plan.quotient->run(rows, delta, selected.size(), layout.band, cap, stop, counts.get(), jobs, done);
+        if (plan.quotient || plan.separator)
+            wideCounts.reset(new Wide[selected.size()]);
+        if (plan.quotient && plan.quotient->streaming) {
+            if (plan.quotient->runMessages(rows, delta, selected.size(), cap, stop, wideCounts.get(), jobs,
+                                           done)) {
+                applied = selected.size();
+                search_ms = elapsedMs(t0);
+            } else if (!stop) {
+                // All intermediate rows are private. On resource rejection
+                // the replay heads and the mutable graph are still pristine.
+                wideCounts.reset();
+                plan.quotient.reset();
+                plan.intersections->build(rows, delta, selected.size(), layout.band, threads);
+                runAnchors(plan, rows, support, index, delta, domains, layout, selected, cap, stop, writer, t0,
+                           commitRows);
+            }
+        } else if (plan.quotient) {
+            applied = plan.quotient->run(rows, delta, selected.size(), layout.band, cap, stop, wideCounts.get(),
+                                         jobs, done);
             search_ms = elapsedMs(t0);
         } else if (plan.separator) {
-            applied = plan.separator->run(rows, delta, selected.size(), cap, stop,
-                                          threads, counts.get(), jobs, done);
+            applied = plan.separator->run(rows, delta, selected.size(), cap, stop, threads, wideCounts.get(), jobs,
+                                          done);
             search_ms = elapsedMs(t0);
         } else {
             runAnchors(plan, rows, support, index, delta, domains, layout, selected, cap, stop,

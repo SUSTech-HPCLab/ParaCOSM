@@ -2,6 +2,7 @@
 #define CSM_MATCHING_H
 
 #include <vector>
+#include <string>
 
 #include "utils/types.h"
 #include "graph_storage/graph.h"
@@ -25,6 +26,9 @@ protected:
     std::vector<bool> visited_;
     size_t num_initial_results_;
     size_t num_positive_results_;
+    // Legacy callers receive a saturated size_t. Retain the excess for
+    // the decimal API, including across successive Safe Update calls.
+    unsigned __int128 safe_positive_excess_ = 0;
     size_t num_negative_results_;
     size_t num_intermediate_results_before_index_check_;
     size_t num_intermediate_results_after_index_check_;
@@ -92,6 +96,19 @@ public:
     // get execution info
     void GetNumInitialResults(size_t &num_initial_results);
     void GetNumPositiveResults(size_t &num_positive_results);
+    unsigned __int128 PositiveResultsWide() const {
+        return safe_positive_excess_ + num_positive_results_;
+    }
+    static std::string FormatCount(unsigned __int128 value) {
+        char buf[40];
+        char *end = buf + sizeof(buf), *p = end;
+        do {
+            *--p = '0' + value % 10;
+            value /= 10;
+        } while (value);
+        return {p, end};
+    }
+    std::string PositiveResultsText() const { return FormatCount(PositiveResultsWide()); }
     void GetNumNegativeResults(size_t &num_negative_results);
 
     /// Call from the coordinator after reduction.

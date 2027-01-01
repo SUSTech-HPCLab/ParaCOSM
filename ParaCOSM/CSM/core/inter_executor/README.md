@@ -33,7 +33,9 @@ NewSP 与 CaLiG 的 [Safe Update 适配器](safe_update/neighborhood.hpp)默认�
 * [类型化交集](safe_update/intersections.hpp)为小候选域的部分行建立公共邻居计数。每个线程从分区边界恢复计数，再根据本线程的回放增减。带一个独立叶子的[终端连接](safe_update/terminal.inl)可以用度数加权，消除相同数据顶点被重复使用的项。超过空间或计算预算就回到普通搜索。
 * `lag_ms` 是有任务线程结束自身更新队列的最晚和最早时刻之差。`mean_lag_ms` 是这些线程相对最晚时刻的平均差。提前结束的线程仍可协助搜索和写图。两者均不能直接视作空闲时间。
 
-`Accounting` 行记录累计计数器回绕次数 `wraps` 和达到每次更新上限的次数 `at_cap`。从零开始且每次更新都未触顶时，64 位平台上的完整正匹配数为 `wraps * 2^64 + pos`。原有 CLI 汇总和跟踪文件仍使用原生计数器宽度。详见[实测与边界](../../../../docs/safe-update-balance/README.md)。
+在 `safe_parallel` 中，商图、分隔集和[投影增量连接](safe_update/messages.inl)在单次更新与汇总阶段都使用无符号 128 位计数。汇总加法检查溢出。CLI、批处理 CSV、跟踪文件和基准程序的 `pos` 输出完整十进制数。原有 `size_t` 接口在上界饱和，完整值通过 `PositiveResultsWide()` 或 `PositiveResultsText()` 读取。显式指定的结果限制仍按更新生效。普通锚边搜索的单次计数器仍为原生宽度。
+
+`Accounting` 中的 `wide_updates` 表示超过原生宽度的单次更新数，`at_cap` 表示到达配置上限的次数。`wraps` 为兼容旧记录而保留，成功返回时为零。对于[过去的 64 位结果](../../../../docs/safe-update-balance/README.md)，只有在单次更新均未触顶时，才可用 `wraps * 2^64 + pos` 恢复总数。
 
 ### 按代价选择搜索策略
 

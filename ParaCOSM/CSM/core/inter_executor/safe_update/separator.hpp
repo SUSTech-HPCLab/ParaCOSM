@@ -217,7 +217,7 @@ struct Separator : SmallBindings {
         // nonnegative difference fits exactly by this conservative bound.
         // Given one adjacent spoke, the centre has at most its
         // degree many choices, even when its full domain is huge.
-        Wide bound = std::min(centers, biggest);
+        Wide bound = Wide(std::min(centers, biggest)) * bindings.size();
         for (uint m = spokes | leaves; m; m &= m - 1) {
             size_t choices = (leaves & (m & -m)) ? biggest : candidates.size();
             if (__builtin_mul_overflow(bound, Wide(choices), &bound))
@@ -418,11 +418,12 @@ struct Separator : SmallBindings {
         }
     }
 
-    template<class Done>
+    template<class Count, class Done>
     size_t run(const Rows &rows, const Delta &delta, size_t n, size_t cap,
-               std::atomic_bool &stop, size_t threads, size_t *counts, std::vector<size_t> &jobs, Done done) const {
+               std::atomic_bool &stop, size_t threads, Count *counts, std::vector<size_t> &jobs, Done done) const {
         States states(parts * bindings.size());
-        std::unique_ptr<size_t[]> partial(new size_t[n * bindings.size()]);
+        const Wide ceiling = cap == SIZE_MAX ? Wide(~Count{0}) : cap;
+        std::unique_ptr<Count[]> partial(new Count[n * bindings.size()]);
 #pragma omp parallel num_threads(threads)
         {
             if (parts > 1) {
@@ -456,10 +457,10 @@ struct Separator : SmallBindings {
                 for (uint c = 0; c < centers; ++c)
                     state.aggregate(state.table(c), true);
                 Wide last = state.total();
-                size_t *out = partial.get() + k / parts * n;
+                Count *out = partial.get() + k / parts * n;
                 for (size_t j = first; j < end && !stop; ++j) {
                     Wide next = state.advance<true>(j) ? state.total() : last;
-                    out[j] = std::min<Wide>(cap, next - last);
+                    out[j] = std::min(ceiling, next - last);
                     last = next;
                 }
                 states[k].reset();
@@ -473,9 +474,9 @@ struct Separator : SmallBindings {
             return 0;
 #pragma omp parallel for num_threads(threads) schedule(static)
         for (size_t j = 0; j < n; ++j) {
-            size_t v = 0;
+            Wide v = 0;
             for (size_t i = 0; i < bindings.size(); ++i)
-                v += std::min(cap - v, partial[i * n + j]);
+                v += std::min<Wide>(ceiling - v, partial[i * n + j]);
             counts[j] = v;
         }
         return n;

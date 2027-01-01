@@ -63,6 +63,14 @@ double elapsed(Clock::time_point start) {
     return std::chrono::duration<double, std::milli>(Clock::now()-start).count();
 }
 
+// The comparison build may predate the wide Safe Update accessor.
+template<class Matcher>
+std::string positiveText(const Matcher &engine, size_t legacy) {
+    if constexpr (requires { engine.PositiveResultsText(); })
+        return engine.PositiveResultsText();
+    return std::to_string(legacy);
+}
+
 static int trial(Resident& g, char **argv) {
     Graph q;
     q.LoadFromFile(argv[2]);
@@ -109,7 +117,7 @@ static int trial(Resident& g, char **argv) {
     rusage r{};
     getrusage(RUSAGE_SELF,&r);
     std::cout << "DONE ms=" << ms << " edges=" << edges << " changed=" << changed
-              << " pos=" << pos << " neg=" << neg << " final=" << g.NumEdges()
+              << " pos=" << positiveText(*m, pos) << " neg=" << neg << " final=" << g.NumEdges()
               << " rss_kb=" << r.ru_maxrss << std::endl;
     std::_Exit(0);
 }

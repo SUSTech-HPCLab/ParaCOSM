@@ -4,6 +4,8 @@
 #include "cycle_pairs.hpp"
 #include "sparse_core.hpp"
 #include <map>
+#include <unordered_map>
+#include <utility>
 #include <memory>
 
 namespace paracosm::safe_update {
@@ -220,6 +222,7 @@ struct Quotient : SmallBindings {
 #include "quotient_cost.inl"
 #include "blocked.inl"
 #include "block_plan.inl"
+#include "messages.inl"
 
     bool prepare(const Intersections &index, const View &rows, const Delta &delta, size_t n,
                  size_t threads, uint64_t visits) {
@@ -356,6 +359,8 @@ struct Quotient : SmallBindings {
             const auto &prediction = estimates[task % terms.size()];
             const size_t width = prediction.width;
             size_t target = capacity / tasks;
+            if (!tree.core && prediction.scattered(n) && tasks <= capacity * 3)
+                target = std::max(target, capacity / 6);
             if (width > 128 && tasks <= capacity * 2)
                 target = std::max(target, capacity / 8);
             if (target > 1 && width >= 16)
@@ -398,9 +403,9 @@ struct Quotient : SmallBindings {
 
 #include "quotient_state.inl"
 
-    template<class Done>
+    template<class Count, class Done>
     size_t run(const Rows &input, const Delta &delta, size_t n, size_t band, size_t cap,
-               std::atomic_bool &stop, size_t *counts, std::vector<size_t> &jobs, Done done) const {
+               std::atomic_bool &stop, Count *counts, std::vector<size_t> &jobs, Done done) const {
         const View rows(input, projection.get());
         if (terms.empty()) {
             std::fill_n(counts, n, 0);
@@ -450,7 +455,7 @@ struct Quotient : SmallBindings {
             for (const auto &a : partial)
                 if (!a.empty())
                     v += a[j];
-            counts[j] = std::min<Wide>(cap, v);
+            counts[j] = std::min<Wide>(cap == SIZE_MAX ? Wide(~Count{0}) : cap, v);
         }
         return n;
     }

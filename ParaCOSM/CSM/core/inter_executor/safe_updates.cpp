@@ -214,22 +214,27 @@ void InterExecutor::SafeUpdates(size_t& edges, size_t& changed, size_t& positive
         uint labels = data_graph_.elabel_count_;
         if (applied && !rows.edge_labels)
             labels = std::max(labels, 1u);
-        size_t sum = engine.num_positive_results_, changes = 0;
-        size_t wraps = 0, atCap = 0;
+        using Wide = SmallBindings::Wide;
+        Wide sum = engine.PositiveResultsWide();
+        size_t changes = 0, atCap = 0, wideUpdates = 0;
         for (size_t j = 0; j < applied; ++j) {
             const size_t i = selected[j];
             if (rows.edge_labels)
                 labels = std::max(labels, stream[i].label + 1);
-            wraps += pipeline.counts[j] > SIZE_MAX - sum;
-            atCap += pipeline.counts[j] == engine.max_num_results_;
-            sum += pipeline.counts[j];
-            changes += pipeline.counts[j] != 0;
+            const Wide value = pipeline.count(j);
+            if (__builtin_add_overflow(sum, value, &sum))
+                throw std::overflow_error("Safe Update count exceeds 128 bits");
+            atCap +=
+                value == engine.max_num_results_ && (!pipeline.wideCounts || engine.max_num_results_ != SIZE_MAX);
+            wideUpdates += value > SIZE_MAX;
+            changes += value != 0;
             if (trace.is_open())
-                trace << i << ' ' << sum << ' ' << engine.num_negative_results_ << '\n';
+                trace << i << ' ' << matching::FormatCount(sum) << ' ' << engine.num_negative_results_ << '\n';
         }
         if (applied) {
             data_graph_.elabel_count_ = labels;
-            engine.num_positive_results_ = positive = sum;
+            engine.num_positive_results_ = positive = std::min<Wide>(sum, SIZE_MAX);
+            engine.safe_positive_excess_ = sum - positive;
             negative = engine.num_negative_results_;
             changed += changes;
             edges = selected[applied - 1] + 1;
@@ -241,7 +246,7 @@ void InterExecutor::SafeUpdates(size_t& edges, size_t& changed, size_t& positive
             verifyGraph(data_graph_, rows, delta);
         if (applied == selected.size())
             edges = stream.size();
-        std::cout << "Accounting wraps=" << wraps << " at_cap=" << atCap << " aux_ms=" << auxMs
+        std::cout << "Accounting wraps=0 at_cap=" << atCap << " wide_updates=" << wideUpdates << " aux_ms=" << auxMs
                   << " ring=" << policy.ring << " deep=" << policy.deep << '\n';
         pipeline.report(plan, rows, delta, domains, index, layout, support, init_ms, match_ms, commit_ms);
         return;

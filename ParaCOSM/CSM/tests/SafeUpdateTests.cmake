@@ -27,7 +27,7 @@ endfunction()
 
 foreach(test IN ITEMS batch_labels safe_parallel safe_updates safe_init partitions
         parallel_write replay adaptive projection factors leaf_runs locality
-        multicycle suffix split recursive auto_dcs cost quotient replay_indexes)
+        multicycle suffix split recursive auto_dcs cost quotient replay_indexes wide_counts)
     add_safe_update_test(${test} ${test})
 endforeach()
 

@@ -182,7 +182,8 @@ static bool supported(const std::string& algorithm, const std::string& mode) {
 }
 
 // The caller forks a fresh child per query. Use its private copy-on-write graph.
-static uint64_t run_one_query(
+// Keep timeout separate from every numeric count, including UINT64_MAX.
+static std::string run_one_query(
     const std::string& query_path, Graph& data_graph,
     const std::string& algorithm,
     const std::string& update_mode,
@@ -213,10 +214,7 @@ static uint64_t run_one_query(
         std::chrono::high_resolution_clock::now() - t_search).count() / 1000.0;
     if (search_ms) *search_ms = ms;
 
-    if (reach_time_limit) return UINT64_MAX;
-    size_t pos = 0;
-    mm->GetNumPositiveResults(pos);
-    return pos;
+    return reach_time_limit ? "TIMEOUT" : mm->PositiveResultsText();
 }
 
 
@@ -351,15 +349,14 @@ int main(int argc, char *argv[])
                 // ---- child ----
                 close(pfd[0]);
                 double search_ms = 0.0;
-                uint64_t pos = run_one_query(qfiles[i], pristine_data,
+                const auto pos = run_one_query(qfiles[i], pristine_data,
                     algorithm, update_mode, max_num_results, false, false, homo,
                     thread_num, auto_tuning, time_limit, orders, &search_ms);
                 // write "pos search_ms" to the pipe
-                char buf[64];
-                int n = snprintf(buf, sizeof(buf), "%llu %.1f",
-                                 (unsigned long long)pos, search_ms);
-                ssize_t w = write(pfd[1], buf, n);
-                (void)w;
+                char buf[96];
+                int n = snprintf(buf, sizeof(buf), "%s %.1f", pos.c_str(), search_ms);
+                if (n <= 0 || size_t(n) >= sizeof(buf) || write(pfd[1], buf, n) != n)
+                    _exit(2);
                 close(pfd[1]);
                 _exit(0);   // skip C++ static destructors in the child
             }
@@ -397,37 +394,36 @@ int main(int argc, char *argv[])
                     return 2;
                 }
             }
-            char buf[64] = {0};
+            char buf[96] = {0};
             ssize_t rd = killed_by_watchdog ? 0 : read(pfd[0], buf, sizeof(buf) - 1);
             close(pfd[0]);
             double wall_ms = std::chrono::duration_cast<std::chrono::milliseconds>(
                 My_Get_Time() - t_q).count();
 
             bool crashed = !killed_by_watchdog && (!WIFEXITED(status) || WEXITSTATUS(status) != 0 || rd <= 0);
-            uint64_t pos = 0; double search_ms = 0.0;
-            if (killed_by_watchdog) { pos = UINT64_MAX; search_ms = (double)time_limit * 1000.0; }
+            std::string pos = "TIMEOUT";
+            double search_ms = 0.0;
+            if (killed_by_watchdog) search_ms = (double)time_limit * 1000.0;
             else if (!crashed) {
-                unsigned long long p = 0;
-                crashed = sscanf(buf, "%llu %lf", &p, &search_ms) != 2;
-                pos = p;
+                char number[40] = {}; // 39 decimal digits for an unsigned 128-bit value
+                crashed = sscanf(buf, "%39s %lf", number, &search_ms) != 2;
+                pos = number;
             }
             // Wall time includes child startup and preprocessing.
             if (crashed)
                 printf("[batch] %4zu/%zu  %-12s  CRASH        (wall=%.0fms sig=%d)\n",
                        i+1, qfiles.size(), qname.c_str(), wall_ms,
                        WIFSIGNALED(status) ? WTERMSIG(status) : -1);
-            else if (pos == UINT64_MAX)
+            else if (pos == "TIMEOUT")
                 printf("[batch] %4zu/%zu  %-12s  TIMEOUT      (search=%.0fms wall=%.0fms)\n",
                        i+1, qfiles.size(), qname.c_str(), search_ms, wall_ms);
             else
-                printf("[batch] %4zu/%zu  %-12s  %15llu  (search=%.0fms wall=%.0fms)\n",
-                       i+1, qfiles.size(), qname.c_str(), (unsigned long long)pos, search_ms, wall_ms);
+                printf("[batch] %4zu/%zu  %-12s  %15s  (search=%.0fms wall=%.0fms)\n",
+                       i+1, qfiles.size(), qname.c_str(), pos.c_str(), search_ms, wall_ms);
             fflush(stdout);
             if (csv) {
                 // cols: dir, query, matches, mode, search_ms, threads
-                std::string mcol = crashed ? std::string("CRASH")
-                                 : (pos==UINT64_MAX ? std::string("TIMEOUT")
-                                                    : std::to_string(pos));
+                std::string mcol = crashed ? "CRASH" : pos;
                 fprintf(csv, "%s,%s,%s,%s,%.1f,%zu\n", dir_csv.c_str(), name_csv.c_str(),
                         mcol.c_str(), update_mode.c_str(), search_ms, thread_num);
                 fflush(csv);
@@ -522,7 +518,7 @@ int main(int argc, char *argv[])
     std::cout << unsafe << " unsafe updates.\n";
     mm->GetNumPositiveResults(pos);
     mm->GetNumNegativeResults(neg);
-    std::cout << pos << " positive matches.\n";
+    std::cout << mm->PositiveResultsText() << " positive matches.\n";
     std::cout << neg << " negative matches.\n";
     mm->PrintCounter();
     if (!compact) {

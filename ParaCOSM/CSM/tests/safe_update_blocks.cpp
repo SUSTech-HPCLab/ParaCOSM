@@ -17,13 +17,13 @@ void require(bool value, const char *message) {
 
 void check(const std::vector<EdgeSpec> &pattern, uint moving, unsigned seed, uint overlap = 0,
            bool bridge = false, bool sparse = false, bool pivot = false, bool triple = false,
-           bool reused = false) {
+           bool reused = false, bool messagesOnly = false) {
     Graph q, g;
     std::mt19937 random(seed);
     uint roles = 0;
     for (auto [a, b, t] : pattern)
         roles = std::max(roles, std::max(a, b) + 1);
-    const uint width = sparse ? 31 : 3;
+    const uint width = sparse ? 31 : messagesOnly ? 2 : 3;
     const uint n = width * roles;
     for (uint i = 0; i < roles; ++i)
         q.AddVertex(i, 0);
@@ -77,31 +77,6 @@ void check(const std::vector<EdgeSpec> &pattern, uint moving, unsigned seed, uin
     for (auto &h : heads)
         delta.seeds.push_back(h.data());
 
-    Quotient denied;
-    require(!denied.prepareBlocks(rows, delta, m, 4, 1), "one-byte workspace accepted");
-    Quotient plan;
-    require(plan.prepareBlocks(rows, delta, m, 4), "blocked plan failed");
-    require(plan.blocks && plan.eliminated && plan.workspace && plan.workspace <= (size_t{2} << 30),
-            "missing blocks or invalid workspace charge");
-    if (reused)
-        require(plan.reusedFactors, "missing shared boundary marginal");
-    if (bridge)
-        require(plan.bridges && plan.lifted, "bridge did not lift the changing core");
-
-    if (triple)
-        require(plan.projected, "missing three-endpoint factor");
-    if (pivot) {
-        require(plan.terms.size() == 1, "unexpected overlapping columns");
-        // Reorient deliberately even though this toy graph does not
-        // trigger the high fanout threshold. The pivot is role 2.
-        auto &tree = plan.terms.front();
-        uint target = 0;
-        while (target < tree.size && tree.nodes[target].roles != (1u << 4))
-            ++target;
-        require(target < tree.size && plan.reroot(types, tree, target) && tree.pivotSide != Quotient::limit,
-                "missing interior separator");
-    }
-
     // Enumerate injective embeddings after each accepted insertion.
     std::vector<uint> path(roles);
     std::vector<bool> used(n);
@@ -137,6 +112,56 @@ void check(const std::vector<EdgeSpec> &pattern, uint moving, unsigned seed, uin
         last = total;
     }
     require(last != 0, "empty test");
+    // The projected join must preserve each insertion, even if the
+    // same edge feeds multiple factors or two roles share a domain.
+    if (seed == 1 || messagesOnly) {
+        Quotient messages;
+        require(messages.prepareMessages(rows, delta, m, 4), "message preparation failed");
+        // Exercise two teams on tiny cases without requiring 16 CPUs.
+        if (seed % 2 && messages.terms.size() > 1)
+            messages.partitions = 2;
+        for (size_t cap : {size_t{7}, SIZE_MAX}) {
+            std::vector<SmallBindings::Wide> result(m);
+            std::vector<size_t> jobs(4);
+            std::atomic_bool stop{true};
+            auto run = [&] {
+                return messages.runMessages(rows, delta, m, cap, stop, result.data(), jobs, [](size_t) {});
+            };
+            require(!run(), "cancelled replay published results");
+            stop = false;
+            require(run(), "message replay rejected");
+            require(std::accumulate(jobs.begin(), jobs.end(), size_t{}) == m, "wrong result coverage");
+            for (size_t j = 0; j < m; ++j)
+                require(result[j] == std::min(cap, truth[j]), "projected delta disagrees with exhaustive count");
+        }
+    }
+    if (messagesOnly)
+        return;
+    Quotient denied;
+    require(!denied.prepareBlocks(rows, delta, m, 4, 1), "one-byte workspace accepted");
+    Quotient plan;
+    require(plan.prepareBlocks(rows, delta, m, 4), "blocked plan failed");
+    require(plan.blocks && plan.eliminated && plan.workspace && plan.workspace <= (size_t{2} << 30),
+            "missing blocks or invalid workspace charge");
+    if (reused)
+        require(plan.reusedFactors, "missing shared boundary marginal");
+    if (bridge)
+        require(plan.bridges && plan.lifted, "bridge did not lift the changing core");
+
+    if (triple)
+        require(plan.projected, "missing three-endpoint factor");
+    if (pivot) {
+        require(plan.terms.size() == 1, "unexpected overlapping columns");
+        // Reorient deliberately even though this toy graph does not
+        // trigger the high fanout threshold. The pivot is role 2.
+        auto &tree = plan.terms.front();
+        uint target = 0;
+        while (target < tree.size && tree.nodes[target].roles != (1u << 4))
+            ++target;
+        require(target < tree.size && plan.reroot(types, tree, target) && tree.pivotSide != Quotient::limit,
+                "missing interior separator");
+    }
+
     // Force restoration at every boundary even on these tiny streams.
     plan.schedule.clear();
     const size_t parts = heads.size() + 1;
@@ -156,6 +181,18 @@ void check(const std::vector<EdgeSpec> &pattern, uint moving, unsigned seed, uin
 } // namespace
 
 int main() {
+    // In these graphs every vertex can play every role. Edges may
+    // activate both directions and many factors in the same insertion.
+    std::mt19937 random(9127);
+    for (unsigned seed = 1; seed <= 40; ++seed) {
+        const uint roles = 3 + seed % 4;
+        std::vector<EdgeSpec> pattern;
+        for (uint i = 1; i < roles; ++i)
+            for (uint j = 0; j < i; ++j)
+                if (j + 1 == i || random() % 3 == 0)
+                    pattern.push_back({j, i, uint(1 + random() % 2)});
+        check(pattern, 6, seed, (1u << roles) - 1, false, false, false, false, false, true);
+    }
     for (unsigned seed = 1; seed <= 12; ++seed) {
         for (uint length = 3; length <= 7; ++length) {
             std::vector<EdgeSpec> ring{{0, length, 2}};

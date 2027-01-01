@@ -5,6 +5,10 @@
 // scheduling hint: a task always owns the entire assigned interval.
 struct Estimate {
     size_t restore = 0, replay = 0, width = 1;
+    // A high-fanout update makes random parent probes. The restoration
+    // estimate mostly counts consecutive words. Credit half of a 64-byte
+    // cache line per probe only for replay-dominated forests.
+    bool scattered(size_t n) const { return replay >= n * 48 && replay >= 2 * restore; }
     size_t slices(size_t maxParts, size_t updates, size_t occupied) const {
         // Shared bandwidth becomes more expensive when independent
         // tasks already keep the team busy.
@@ -12,7 +16,7 @@ struct Estimate {
         size_t best = 1;
         for (size_t p = 2; p <= maxParts; ++p) {
             const size_t saved = replay / (p - 1) - replay / p;
-            if (saved < startup * (1 + occupied / 8))
+            if (saved * (scattered(updates) ? 8 : 1) < startup * (1 + occupied / 8))
                 break;
             best = p;
         }

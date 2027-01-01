@@ -89,6 +89,8 @@ struct PreparedQuery {
     }
 
     const char *kernel() const {
+        if (quotient && quotient->streaming)
+            return "messages";
         if (quotient)
             return quotient->cycles ? "cyclic_quotient" : "quotient";
         if (separator)
@@ -209,6 +211,15 @@ struct PreparedQuery {
             sampleTail(rows, delta, n, 16384) >= 4096 * n) {
             quotient = std::make_unique<Quotient>();
             if (quotient->prepareBlocks(rows, delta, n, threads))
+                return;
+            quotient.reset();
+        }
+        // Materializing intermediate changes takes several passes over
+        // the graph. Reserve this fallback for severe anchored expansion.
+        if (modeled && cost.visits >= 128 * (rows.vertices + n) && n >= 8192 &&
+            std::popcount(rows.runs->all) <= int(Quotient::limit)) {
+            quotient = std::make_unique<Quotient>();
+            if (quotient->prepareMessages(rows, delta, n, threads))
                 return;
             quotient.reset();
         }
